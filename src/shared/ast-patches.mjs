@@ -148,12 +148,25 @@ function scanSessionPaths(tree, code, context, results, edit) {
     }
     if (functionNode(node) && node.body.type === 'BlockStatement' &&
         containsOwn(node.body, child => member(child, 'claudeMdExcludes'))) {
-      const returns = ownReturns(node.body);
-      if (returns.length && returns.every(statement => functionNode(statement.argument))) {
+      const values = ownReturns(node.body).map(({ argument }) =>
+        argument?.type === 'SequenceExpression' ? argument.expressions.at(-1) : argument);
+      const isFilter = value => {
+        const target = context.resolve(value)?.node;
+        if (functionNode(target)) return true;
+        if (target?.type !== 'CallExpression' || !member(target.callee, 'get') ||
+            target.arguments.length !== 1) return false;
+        // A cached return must read the same cache/key that stores a predicate.
+        return containsOwn(node.body, child => child.type === 'CallExpression' &&
+          member(child.callee, 'set') && child.arguments.length >= 2 &&
+          context.same(target.callee.object, child.callee.object) &&
+          context.same(target.arguments[0], child.arguments[0]) &&
+          functionNode(context.resolve(child.arguments[1])?.node));
+      };
+      if (values.length && values.every(isFilter)) {
         const id = 'instruction-files-off';
         results[id].present = true;
-        for (const { argument } of returns) edit(id, argument,
-          `(globalThis.__clawgodHelpers.instructionFileFilter(/*clawgod:${id}*/${code.slice(argument.start, argument.end)}))`);
+        for (const value of values) edit(id, value,
+          `(globalThis.__clawgodHelpers.instructionFileFilter(/*clawgod:${id}*/${code.slice(value.start, value.end)}))`);
       }
     }
     if (functionNode(node) && node.body.type === 'BlockStatement' &&
