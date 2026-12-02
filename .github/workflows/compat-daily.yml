@@ -3,7 +3,7 @@ name: Compatibility CI
 on:
   workflow_call:
   schedule:
-    - cron: '17 23 * * *'
+    - cron: '17 1 * * *'
       timezone: Asia/Shanghai
   workflow_dispatch:
   push:
