@@ -6,3 +6,8 @@ globalThis.fixtureRuntime = {
   instructions: () => globalThis.__clawgodHelpers.instructionFileFilter(/*clawgod:instruction-files-off*/() => false),
 };
 `;
+// Modules that patch.mjs imports, directly or through the registry and scanners.
+export const patchFiles = [
+  'patch.mjs', 'patch-workers.mjs', 'patch-rules.mjs', 'patch-registry.mjs', 'ast-patches.mjs', 'ast-helpers.mjs', 'acorn.mjs', 'pentest-patches.mjs',
+  'pentest-scanners.mjs', 'pentest-prompts.mjs', 'pentest-trimming.mjs', 'pentest-policy-text.mjs', 'pentest-pruner.mjs', 'runtime-helpers.mjs', 'prompt-runtime.mjs', 'runtime-files.mjs',
+];

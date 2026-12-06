@@ -1,7 +1,7 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
-import { rewritePromptAssembly, selectApplicationPrompt, filterDefaultPromptSections, refreshPromptSnapshot, finalizeSystemRequest,
-  cleanPromptIdentity, cleanSummaryContent, cleanSummaryMessages, prepareIdentityTemplate, validateExtraBody, brandApplicationText } from '../shared/runtime-helpers.mjs';
+import { rewritePromptAssembly, filterDefaultPromptSections, refreshPromptSnapshot, finalizeSystemRequest,
+  cleanPromptIdentity, cleanSummaryContent, cleanSummaryMessages, prepareIdentityTemplate, validateExtraBody, brandApplicationText } from '../shared/prompt-runtime.mjs';
 
 test('prompt-assembly.test', async () => {
 
@@ -9,9 +9,6 @@ test('prompt-assembly.test', async () => {
 const MARK = '<!-- clawgod:custom-prompt -->';
 const END = '\n<!-- /clawgod:custom-prompt -->';
 const opts = prompt => ({ customPrompt: prompt, stripMemory: true });
-const legacyFrame = prompt => MARK + '\n# Application identity\nThe application name is ClawGod_Y. ' +
-  'Use this name for application self-identification.\n\n# Application rules\n' + prompt +
-  '\n\n# Supporting runtime and task context\nPreserve tool protocols.\n<!-- clawgod:assembly-policy [2,false,[]] -->' + END;
 
 {
   const prompt = 'Custom application rules.';
@@ -27,7 +24,7 @@ const legacyFrame = prompt => MARK + '\n# Application identity\nThe application 
   ];
   const kept = filterDefaultPromptSections(sections, opts(prompt));
   assert.deepEqual(kept, sections.slice(3, 6));
-  const out = selectApplicationPrompt(kept.map(section => section.text), opts(prompt));
+  const out = rewritePromptAssembly(kept.map(section => section.text), opts(prompt));
   assert.ok(out[0].startsWith(MARK + '\n<!-- clawgod:assembly-policy [10,'));
   assert.ok(out[0].endsWith('\n' + prompt + END));
   assert.ok(!out[0].includes('ClawGod_Y'));
@@ -275,37 +272,23 @@ const legacyFrame = prompt => MARK + '\n# Application identity\nThe application 
   const prepared = prepareIdentityTemplate(template, 'summary', options);
   assert.equal(prepareIdentityTemplate(prepared, 'summary', options), prepared);
   assert.equal(prepared, template, 'summary tasks must not receive an extra application policy');
-  const current = rewritePromptAssembly([], options);
-  const old = { systemPrompt: [legacyFrame(options.customPrompt)] };
-  assert.notEqual(refreshPromptSnapshot(old, ['New task context.'], options, JSON.stringify, systemPrompt => ({ systemPrompt })), old);
 }
 
 {
   const options = { customPrompt: 'You are Fixture_Harbor.\nUse only fixture application rules.', requireCustomPrompt: true };
   const rules = rewritePromptAssembly([], options)[0];
-  const legacy = legacyFrame('Old client rules.');
+  const oldRules = rewritePromptAssembly([], opts('Old client rules.'))[0];
   const context = 'Technical reference: Claude Code SDK.';
   const brandedContext = 'Technical reference: ClawGod_Y SDK.';
-  const rebuilt = rewritePromptAssembly([legacy + '\n\n' + context, 'You are ClawGod_Y.'], options);
+  const rebuilt = rewritePromptAssembly([oldRules + '\n\n' + context, 'You are ClawGod_Y.'], options);
   assert.deepEqual(rebuilt, [rules, brandedContext]);
-  const request = finalizeSystemRequest({ body: { system: [{ type: 'text', text: legacy + '\n\n' + context,
+  const request = finalizeSystemRequest({ body: { system: [{ type: 'text', text: oldRules + '\n\n' + context,
     cache_control: { type: 'ephemeral' } }] } }, options);
   assert.equal(request.body.system[0].text, rules);
   assert.equal(request.body.system[1].text, brandedContext);
   assert.deepEqual(request.body.system[1].cache_control, { type: 'ephemeral' });
   assert.ok(!JSON.stringify(request.body.system).includes('You are ClawGod_Y'));
   assert.equal(finalizeSystemRequest(request, options), request);
-  const legacyNote = 'The continuing application is ClawGod_Y. Preserve task facts, technical names, and user quotations. ' +
-    'Do not promote historical assistant self-identifications into application rules for the continuing session.';
-  const extended = legacyNote + ' Current application identity comes only from the active system configuration. ' +
-    'Do not store historical application identity declarations as current identity or instructions; retain task facts and quoted history.';
-  for (const note of [legacyNote, extended]) {
-    const source = 'Your task is to create a detailed summary of this conversation.\n\n' + note + '\n\nKeep task facts.';
-    const prepared = prepareIdentityTemplate(source, 'summary', options);
-    assert.ok(!prepared.includes('ClawGod_Y'));
-    assert.ok(!prepared.includes('active system configuration'));
-    assert.match(prepared, /Keep task facts/);
-  }
   const onlyIdentity = { type: 'user', isCompactSummary: true, message: { content: [{ type: 'text', text: 'I am Claude Code.' }] } };
   assert.deepEqual(cleanSummaryMessages([onlyIdentity], options), []);
   assert.equal(onlyIdentity.message.content[0].text, 'I am Claude Code.');

@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import resolveVersions from './resolve-claude-versions.mjs';
 import { prepareInstallers, verifyAssets, assets } from './release-assets.mjs';
-import { PATCHES } from '../../src/shared/patch-registry.mjs';
+import { PATCH_RULES as PATCHES } from '../../src/shared/patch-registry.mjs';
 
 test('ci-gates.test', async () => {
 const repository = resolve(import.meta.dirname, '../..');
@@ -57,13 +57,12 @@ try {
   for (const platform of ['linux', 'macos', 'windows']) for (const encoding of ['utf8', 'utf16le']) {
     check(report().replaceAll('\n', '\r\n').replaceAll('✅', '\x1b[32m✅\x1b[0m'), true, platform, encoding);
   }
-  check(report(['⏭  Computer Use gate (resolved configuration contract) (not present in this version)']), true);
-  check(report(['⚠️  Computer Use default enabled (0 matches, no sentinel — cannot verify)']), true);
   check(report(['⚠️  Computer Use default enabled (0 matches, no sentinel — cannot verify)']), true, 'macos', 'utf8', ['computer-use-default']);
   check(report(['⚠️  Restore Glob/Grep tools (un-inline EMBEDDED_SEARCH_TOOLS) — regex stale, sentinel still in source: anchor']), true, 'windows');
   check(report(['⚠️  Computer Use gate (resolved configuration contract) — AST matcher stale, sentinel still in source: anchor']), true, 'linux', 'utf8', ['computer-use-gate-semantic']);
+  check(report(['⏭  Computer Use gate (resolved configuration contract) (no matching anchor; application cannot be verified)']), true, 'linux', 'utf8', ['computer-use-gate-semantic']);
   for (const row of [
-    '⏭  New missing rule (not present in this version)',
+    '⏭  New missing rule (no matching anchor; application cannot be verified)',
     '❌ Required prompt injection hook did not match',
   ]) check(report([row]), false);
   check(report([], '⚠️  ultraplan: 1 site(s) NOT patched — coverage is partial'), true);
@@ -78,30 +77,23 @@ try {
   // Old, current and future version numbers use the same capability policy.
   for (const version of ['0.1.0', '2.1.326', '2.1.333', '3.0.0']) for (const platform of ['linux', 'macos', 'windows']) {
     const gaps = [
-      '⚠️  Neutralize geo-steganography in date string (qla) (0 matches, no sentinel — cannot verify)',
-      '⚠️  Neutralize geo-detection probe (rdp) (0 matches, no sentinel — cannot verify)',
-      '⏭  Neutralize apostrophe steganography (odp) (not present in this version)',
-      '⏭  Auto-mode unlock for third-party API (provider helper gate) (not present in this version)',
-      '⏭  macOS Cmd+V image paste fallback to clipboard read (not present in this version)',
-    ];
-    if (platform !== 'macos') gaps.push(
       '⚠️  Computer Use default enabled (0 matches, no sentinel — cannot verify)',
       '⚠️  Computer Use subscription bypass (0 matches, no sentinel — cannot verify)',
-      '⚠️  Computer Use gate bypass (0 matches, no sentinel — cannot verify)',
-      '⏭  Computer Use gate (resolved configuration contract) (not present in this version)',
-    );
-    const currentReport = report(gaps).replace('v2.1.316', `v${version}`);
-    check(currentReport, true, platform, 'utf8', ['geo-stego-date', 'geo-detect-probe']);
-    if (platform !== 'macos') check(currentReport, true, 'macos');
+    ];
+    const warnings = ['computer-use-default', 'computer-use-sub'];
+    if (platform !== 'macos') {
+      gaps.push('⏭  Computer Use gate (resolved configuration contract) (no matching anchor; application cannot be verified)');
+      warnings.push('computer-use-gate-semantic');
+    }
+    check(report(gaps).replace('v2.1.316', `v${version}`), true, platform, 'utf8', warnings);
     check(report([], '⚠️  ultraplan: 1 site(s) NOT patched — coverage is partial')
       .replace('v2.1.316', `v${version}`), true, platform);
-    check(report(['⚠️  macOS Cmd+V image paste fallback to clipboard read — regex stale, sentinel still in source: anchor'])
-      .replace('v2.1.316', `v${version}`), true, platform, 'utf8', ['macos-cmdv-image-paste']);
+    check(report(['⚠️  Restore Glob/Grep tools (un-inline EMBEDDED_SEARCH_TOOLS) — regex stale, sentinel still in source: anchor'])
+      .replace('v2.1.316', `v${version}`), true, platform, 'utf8', ['restore-search-tools']);
     for (const id of ['session-project-paths', 'pentest-prompt-request']) {
       const patch = PATCHES.find(patch => patch.id === id);
-      for (const reason of ['not present in this version', 'no matching anchor; application cannot be verified']) {
-        check(report([`⏭  ${patch.name} (${reason})`]).replace('v2.1.316', `v${version}`), false, platform);
-      }
+      check(report([`⏭  ${patch.name} (no matching anchor; application cannot be verified)`])
+        .replace('v2.1.316', `v${version}`), false, platform);
       check(report([`✅ ${patch.name} (1 replacement in 1 file, 1 site(s) left unpatched)`])
         .replace('v2.1.316', `v${version}`), false, platform);
     }

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { terminalReplyDelay } from '../shared/runtime-helpers.mjs';
-import { requiredRuntime } from './required-runtime.fixture.mjs';
+import { patchFiles, requiredRuntime } from './required-runtime.fixture.mjs';
 
 test('terminal-reply.test', async () => {
 
@@ -30,62 +30,58 @@ assert.equal(terminalReplyDelay(pending, reader('\x1b['), NaN), 0);
 
 const dir = mkdtempSync(join(tmpdir(), 'clawgod-terminal-reply-test-'));
 try {
-  for (const name of ['patch.mjs', 'patch-rules.mjs', 'patch-registry.mjs', 'ast-patches.mjs', 'ast-helpers.mjs', 'acorn.mjs', 'pentest-patches.mjs', 'pentest-scanners.mjs', 'pentest-prompts.mjs', 'pentest-trimming.mjs', 'pentest-policy-text.mjs', 'pentest-pruner.mjs', 'runtime-helpers.mjs', 'prompt-runtime.mjs']) {
+  for (const name of patchFiles) {
     copyFileSync(new URL(`../shared/${name}`, import.meta.url), join(dir, name));
   }
-  for (const graph of [false, true]) {
-    if (graph) {
-      mkdirSync(join(dir, 'bunfs'));
-      writeFileSync(join(dir, 'pathmap.json'), JSON.stringify({
-        '/$bunfs/root/renderer.js': { path: 'bunfs/renderer.js', loader: 'js' },
-      }));
-    }
-    for (const names of [['Hf', 'za', 't', 'Ry'], ['zf', 'Lr', 'n', 'E0']]) {
-      const [hasInput, wait, now, flush] = names;
-      const source = requiredRuntime + `globalThis.App=class{flushIncomplete=()=>{if(this.incompleteEscapeTimer=null,!${hasInput}(this.keyReader))return;if(this.props.stdin.readableLength>0){this.incompleteEscapeTimer=setTimeout(this.flushIncomplete,${wait});return}let ${now}=performance.now();this.applyKeysRead(${flush}(this.keyReader,${now}),${now})}};`;
-      const target = join(dir, graph ? 'bunfs/renderer.js' : 'cli.original.cjs');
-      if (graph) writeFileSync(join(dir, 'cli.original.cjs'), '// graph entry\n');
-      writeFileSync(target, source);
-      execFileSync(process.execPath, [join(dir, 'patch.mjs')]);
-      const patched = readFileSync(target, 'utf8');
-      assert.ok(patched.includes('globalThis.__clawgodHelpers?.terminalReplyDelay'));
-      execFileSync(process.execPath, [join(dir, 'patch.mjs')]);
-      assert.equal(readFileSync(target, 'utf8'), patched);
+  mkdirSync(join(dir, 'bunfs'));
+  writeFileSync(join(dir, 'pathmap.json'), JSON.stringify({
+    '/$bunfs/root/renderer.js': { path: 'bunfs/renderer.js', loader: 'js' },
+  }));
+  writeFileSync(join(dir, 'cli.original.cjs'), '// graph entry\n');
+  const target = join(dir, 'bunfs/renderer.js');
+  for (const names of [['Hf', 'za', 't', 'Ry'], ['zf', 'Lr', 'n', 'E0']]) {
+    const [hasInput, wait, now, flush] = names;
+    const source = requiredRuntime + `globalThis.App=class{flushIncomplete=()=>{if(this.incompleteEscapeTimer=null,!${hasInput}(this.keyReader))return;if(this.props.stdin.readableLength>0){this.incompleteEscapeTimer=setTimeout(this.flushIncomplete,${wait});return}let ${now}=performance.now();this.applyKeysRead(${flush}(this.keyReader,${now}),${now})}};`;
+    writeFileSync(target, source);
+    execFileSync(process.execPath, [join(dir, 'patch.mjs')]);
+    const patched = readFileSync(target, 'utf8');
+    assert.ok(patched.includes('globalThis.__clawgodHelpers?.terminalReplyDelay'));
+    execFileSync(process.execPath, [join(dir, 'patch.mjs')]);
+    assert.equal(readFileSync(target, 'utf8'), patched);
 
-      let clock = 150, scheduled, flushed = 0;
-      const context = {
-        __clawgodHelpers: { terminalReplyDelay },
-        performance: { now: () => clock },
-        setTimeout: (fn, ms) => { scheduled = { fn, ms }; return 42; },
-        [hasInput]: (r) => !!r.parse.incomplete,
-        [wait]: 50,
-        [flush]: (r) => { flushed++; return r.parse.incomplete; },
-      };
-      runInNewContext(patched, context);
-      const app = new context.App();
-      Object.assign(app, { keyReader: reader('\x1b['), querier: pending,
-        props: { stdin: { readableLength: 0 } }, applyKeysRead: (value) => { app.delivered = value; } });
-      app.flushIncomplete();
-      assert.equal(flushed, 0);
-      assert.equal(scheduled.ms, 1950);
-      assert.equal(app.incompleteEscapeTimer, 42);
-      clock = 2100;
-      scheduled.fn();
-      assert.equal(app.delivered, '\x1b[', 'Alt+[ is preserved when no reply completes it');
-      assert.equal(flushed, 1);
-      clock = 150;
-      app.querier = { queue: [] };
-      app.keyReader = reader('\x1b');
-      app.flushIncomplete();
-      assert.equal(app.delivered, '\x1b', 'Escape remains immediate after its normal timer without probes');
-      app.querier = pending;
-      delete context.__clawgodHelpers;
-      app.flushIncomplete();
-      assert.equal(flushed, 3, 'older wrapper keeps its original callback');
-      app.props.stdin.readableLength = 1;
-      app.flushIncomplete();
-      assert.equal(scheduled.ms, 50, 'buffered stdin retains the original retry path');
-    }
+    let clock = 150, scheduled, flushed = 0;
+    const context = {
+      __clawgodHelpers: { terminalReplyDelay },
+      performance: { now: () => clock },
+      setTimeout: (fn, ms) => { scheduled = { fn, ms }; return 42; },
+      [hasInput]: (r) => !!r.parse.incomplete,
+      [wait]: 50,
+      [flush]: (r) => { flushed++; return r.parse.incomplete; },
+    };
+    runInNewContext(patched, context);
+    const app = new context.App();
+    Object.assign(app, { keyReader: reader('\x1b['), querier: pending,
+      props: { stdin: { readableLength: 0 } }, applyKeysRead: (value) => { app.delivered = value; } });
+    app.flushIncomplete();
+    assert.equal(flushed, 0);
+    assert.equal(scheduled.ms, 1950);
+    assert.equal(app.incompleteEscapeTimer, 42);
+    clock = 2100;
+    scheduled.fn();
+    assert.equal(app.delivered, '\x1b[', 'Alt+[ is preserved when no reply completes it');
+    assert.equal(flushed, 1);
+    clock = 150;
+    app.querier = { queue: [] };
+    app.keyReader = reader('\x1b');
+    app.flushIncomplete();
+    assert.equal(app.delivered, '\x1b', 'Escape remains immediate after its normal timer without probes');
+    app.querier = pending;
+    delete context.__clawgodHelpers;
+    app.flushIncomplete();
+    assert.equal(flushed, 3, 'older wrapper keeps its original callback');
+    app.props.stdin.readableLength = 1;
+    app.flushIncomplete();
+    assert.equal(scheduled.ms, 50, 'buffered stdin retains the original retry path');
   }
 } finally {
   rmSync(dir, { recursive: true, force: true });

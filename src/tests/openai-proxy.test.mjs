@@ -1,7 +1,6 @@
 import { runRuntimeFixture } from './runtime-sandbox.fixture.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
 import { test } from 'bun:test';
 
 const source = readFileSync(new URL('../shared/openai-proxy.mjs', import.meta.url), 'utf8');

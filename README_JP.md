@@ -80,7 +80,7 @@ clawgod --uninstall
 
 `clawgod` を起動できない場合、**macOS / Linux / WSL** では `bash "$HOME/.clawgod/uninstall.sh"`、**Windows PowerShell** では `powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.clawgod\uninstall.ps1"` を実行してください。
 
-アンインストールでは `clawgod` ランチャ、ランタイムファイル、`~/.clawgod/lean-settings.json` を削除します。`~/.clawgod` に保存したアンインストーラと、既存の `provider.json`、`features.json`、`patches.json`、`assembly.json`、`flags.json` は保持されます。公式 Claude の設定ファイル `~/.claude/settings.json` も保持されます。
+アンインストールでは `clawgod` ランチャ、ランタイムファイル（`~/.clawgod` に保存したアンインストーラを含む）、`~/.clawgod/lean-settings.json` を削除します。既存の `provider.json`、`features.json`、`assembly.json`、`flags.json` と、`~/.clawgod/state` 以下のセッションデータは保持されます。公式 Claude の設定ファイル `~/.claude/settings.json` も保持されます。
 
 ## 利用範囲とセキュリティ
 

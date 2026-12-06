@@ -84,7 +84,7 @@ jobs:
           echo "proxy=$proxy" >> "$GITHUB_OUTPUT"
           echo "smoke=$smoke" >> "$GITHUB_OUTPUT"
       - name: Set up Bun
-        if: steps.scope.outputs.source == 'true' || steps.scope.outputs.smoke == 'true'
+        if: steps.scope.outputs.source == 'true'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version
@@ -306,7 +306,6 @@ jobs:
         run: |
           exec_path="$HOME/.clawgod/claude.fallback"
           [[ -f "$exec_path" ]] || { echo "::error::execPath fallback binary missing ($exec_path)"; exit 1; }
-          export CLAUDE_CODE_EXECPATH="$exec_path"
           echo "execPath: $exec_path"
 
           echo "── Checking fv() patched (Bun.isStandaloneExecutable → true) ──"

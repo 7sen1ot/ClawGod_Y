@@ -7,7 +7,6 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
-import { runInNewContext } from 'node:vm';
 
 test('startup-check.test', async () => {
 
@@ -115,7 +114,7 @@ try {
   fs.writeFileSync(join(dir, '.claude.json'), '{"migration":"must stay"}');
   fs.writeFileSync(join(dir, '.clawgod-version'), '2.0.0');
   for (const flag of ['--version', '-v']) {
-    for (const provider of [undefined, { protocol: 'openai-chat', apiKey: 'fixture', baseURL: 'https://example.invalid/v1' }, { type: 'openai-compat', apiKey: 'fixture', baseURL: 'https://example.invalid/v1' }, { type: 'grok', apiKey: 'fixture' }, { protocol: 'invalid' }]) {
+    for (const provider of [undefined, { protocol: 'openai-chat', apiKey: 'fixture', baseURL: 'https://example.invalid/v1' }, { protocol: 'invalid' }]) {
       if (provider) fs.writeFileSync(config, JSON.stringify(provider));
       else fs.rmSync(config, { force: true });
       const before = fs.existsSync(config) ? fs.readFileSync(config, 'utf8') : null;
@@ -163,6 +162,7 @@ try {
     fs.copyFileSync(join(sourceDir, 'openai-proxy.mjs'), join(dir, 'openai-proxy.mjs'));
     fs.writeFileSync(join(dir, 'bun-ant-shim.mjs'), '');
     fs.copyFileSync(join(sourceDir, 'runtime-helpers.mjs'), join(dir, 'runtime-helpers.mjs'));
+    fs.copyFileSync(join(sourceDir, 'runtime-files.mjs'), join(dir, 'runtime-files.mjs'));
     fs.copyFileSync(join(sourceDir, 'prompt-runtime.mjs'), join(dir, 'prompt-runtime.mjs'));
     fs.writeFileSync(join(dir, 'cli.original.cjs'), `console.log(${JSON.stringify(version)});`);
     fs.writeFileSync(config, JSON.stringify({ protocol: 'openai-chat', apiKey: 'fixture', baseURL: 'https://example.invalid/v1' }));

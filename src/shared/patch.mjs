@@ -1,35 +1,28 @@
-import { readFileSync, writeFileSync, existsSync, copyFileSync, readdirSync, renameSync, unlinkSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync, readdirSync, renameSync, unlinkSync } from 'fs';
 import { join, dirname, relative, resolve as resolvePath, sep } from 'path';
 import { fileURLToPath } from 'url';
-import { AST_PATCH_IDS, scanAstPatches } from './ast-patches.mjs';
-import { applyAstEdits, parsePatchSource, hasPatchAnchors,
-  getPatchNodeIndex, getCachedPatchContext, releasePatchContexts, releasePatchSource } from './ast-helpers.mjs';
-import { PENTEST_AST_PATCH_IDS, PENTEST_REQUIRED, scanPentestPatches, scanFinalPolicyEdits, scanFinalBrandingEdits, findAppliedPromptHooks } from './pentest-patches.mjs';
+import { AST_PATCH_IDS } from './ast-patches.mjs';
+import { applyAstEdits, hasPatchAnchors, releasePatchSource } from './ast-helpers.mjs';
+import { PENTEST_AST_PATCH_IDS, PENTEST_REQUIRED, PROMPT_AUDIT_IDS } from './pentest-patches.mjs';
 import { createRuntimeGraphAnalysis, pruneRuntimeGraph } from './pentest-pruner.mjs';
-import { FEATURES, PATCHES as patches, featuresMeta, isRequiredPatch } from './patch-registry.mjs';
+import { PATCHES, PATCH_RULES as patches, isRequiredPatch } from './patch-registry.mjs';
+import { createExecutor, createPruneRunner, createShards, finalize, workerCount } from './patch-workers.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TARGET = join(__dirname, 'cli.original.cjs');
-const BACKUP = TARGET + '.bak';
 const CLEAN_SOURCE = join(__dirname, 'source-backup.json');
 
 const args = process.argv.slice(2);
 const dryRun = args.includes('--dry-run');
 const verify = args.includes('--verify');
 const revert = args.includes('--revert');
-const dumpFeatures = args.includes('--dump-features');
 const captureCleanSource = args.includes('--capture-clean-source');
 const captureAndApply = args.includes('--capture-and-apply');
 const promptRequired = existsSync(join(__dirname, 'system-prompt.md'));
 
-if (captureAndApply && (captureCleanSource || dryRun || verify || revert || dumpFeatures)) {
+if (captureAndApply && (captureCleanSource || dryRun || verify || revert)) {
   console.error('--capture-and-apply cannot be combined with other patch modes');
   process.exit(1);
-}
-
-if (dumpFeatures) {
-  console.log(JSON.stringify(featuresMeta()));
-  process.exit(0);
 }
 
 (function validateRegistry() {
@@ -39,11 +32,6 @@ if (dumpFeatures) {
     if (!p.id) errs.push(`patch without id: ${p.name}`);
     else if (byId.has(p.id)) errs.push(`duplicate patch id: ${p.id}`);
     else byId.set(p.id, p);
-  }
-  for (const [fid, def] of Object.entries(FEATURES)) {
-    for (const pid of def.patchIds) {
-      if (!byId.has(pid)) errs.push(`feature '${fid}' references unknown patch id '${pid}'`);
-    }
   }
   const scannerIds = new Set([...AST_PATCH_IDS, ...PENTEST_AST_PATCH_IDS]);
   for (const id of scannerIds) {
@@ -60,36 +48,26 @@ if (dumpFeatures) {
 })();
 
 const GRAPH_DIR = join(__dirname, 'bunfs');
-const isGraph = existsSync(GRAPH_DIR);
 const sourcePaths = new Set([TARGET]);
-if (isGraph) {
-  const pathMapFile = join(__dirname, 'pathmap.json');
-  const pathMap = existsSync(pathMapFile) ? JSON.parse(readFileSync(pathMapFile, 'utf8')) : null;
-  if (!pathMap || Object.values(pathMap).some(entry =>
-    !entry || typeof entry.path !== 'string' || typeof entry.loader !== 'string')) {
-    console.error('Embedded loader metadata is missing. Rerun the current installer to re-extract this Claude version.');
-    process.exit(1);
-  }
-  for (const { path, loader } of Object.values(pathMap)) {
-    if (['js', 'jsx', 'ts', 'tsx'].includes(loader) && path.startsWith('bunfs/')) {
-      sourcePaths.add(join(__dirname, path));
-    }
+const pathMapFile = join(__dirname, 'pathmap.json');
+const pathMap = existsSync(pathMapFile) ? JSON.parse(readFileSync(pathMapFile, 'utf8')) : null;
+if (!pathMap || Object.values(pathMap).some(entry =>
+  !entry || typeof entry.path !== 'string' || typeof entry.loader !== 'string')) {
+  console.error('Embedded loader metadata is missing. Rerun the current installer to re-extract this Claude version.');
+  process.exit(1);
+}
+for (const { path, loader } of Object.values(pathMap)) {
+  if (['js', 'jsx', 'ts', 'tsx'].includes(loader) && path.startsWith('bunfs/')) {
+    sourcePaths.add(join(__dirname, path));
   }
 }
 
 if (revert && !existsSync(CLEAN_SOURCE)) {
-  if (isGraph) {
-    console.error('No complete clean-source backup. Reinstall the same Claude version to recover it.');
-    process.exit(1);
-  }
-  if (!existsSync(BACKUP)) { console.error('❌ No backup found'); process.exit(1); }
-  if (existsSync(join(__dirname, '.compiled-runtime'))) unlinkSync(join(__dirname, '.compiled-runtime'));
-  copyFileSync(BACKUP, TARGET);
-  console.log('✅ Reverted from backup');
-  process.exit(0);
+  console.error('No complete clean-source backup. Reinstall the same Claude version to recover it.');
+  process.exit(1);
 }
 
-if (!isGraph && !existsSync(TARGET)) {
+if (!existsSync(TARGET)) {
   console.error('❌ Target not found:', TARGET);
   process.exit(1);
 }
@@ -108,7 +86,6 @@ if (captureCleanSource || captureAndApply) {
   const temporary = `${CLEAN_SOURCE}.${process.pid}.tmp`;
   writeFileSync(temporary, JSON.stringify(snapshot));
   renameSync(temporary, CLEAN_SOURCE);
-  writeFileSync(BACKUP, files[TARGET], 'utf8');
   console.log(`Saved clean source: ${Object.keys(files).length} files (v${version})`);
   if (captureCleanSource) process.exit(0);
 }
@@ -143,63 +120,24 @@ if (revert) {
 
 const originalFiles = { ...files };
 const graphAnalysis = !dryRun && !verify ? createRuntimeGraphAnalysis(originalFiles) : null;
+// Per-file work runs on worker threads, in one pool per phase so that an idle
+// phase holds no memory; a single shard keeps it in this thread.
+const count = workerCount(Object.keys(files).length);
+const shardOf = createShards(files, count);
+const shardFiles = Array.from({ length: count }, () => []);
+for (const file of Object.keys(files)) shardFiles[shardOf(file)].push(file);
 const promptScans = new Map();
 
 console.log(`\n${'═'.repeat(55)}`);
 console.log(`  ClawGod_Y (universal)`);
-console.log(`  Target: cli.original.cjs (v${version}) ${isGraph ? `[graph: ${Object.keys(files).length} files]` : ''}`);
+console.log(`  Target: cli.original.cjs (v${version}) [graph: ${Object.keys(files).length} files]`);
 console.log(`  Mode: ${dryRun ? 'DRY RUN' : verify ? 'VERIFY' : 'APPLY'} (best-effort features, required bundled prompt)`);
+console.log(`  Registry: ${PATCHES.length} feature patches, ${patches.length} internal rules`);
 console.log(`${'═'.repeat(55)}\n`);
-
-function collectMatches(p) {
-  const out = [];
-  const rules = [p, ...(p.fallbacks ?? [])];
-  for (const [fname, content] of Object.entries(files)) {
-    const accepted = [];
-    let nodes;
-    const syntaxMatch = (match, type) => {
-      nodes ??= getPatchNodeIndex(content);
-      const types = Array.isArray(type) ? type : [type];
-      return nodes.get(match.index)?.some(node =>
-        types.includes(node.type) && node.end === match.index + match[0].length);
-    };
-    for (const [index, rule] of rules.entries()) {
-      let matches;
-      if (typeof rule.pattern === 'string') {
-        if (!rule.pattern) continue;
-        matches = [];
-        let start = content.indexOf(rule.pattern);
-        while (start !== -1) {
-          matches.push(Object.assign([rule.pattern], { index: start }));
-          start = content.indexOf(rule.pattern, start + rule.pattern.length);
-        }
-      } else matches = content.matchAll(rule.pattern);
-      for (const match of matches) {
-        if (!match[0].length) continue;
-        if (p.validate && !p.validate(match[0], content, match.index)) continue;
-        if (index && (!rule.nodeType || !syntaxMatch(match, rule.nodeType))) continue;
-        if (index) {
-          const end = match.index + match[0].length;
-          const overlaps = accepted.filter(other => match.index < other.index + other[0].length && other.index < end);
-          // A validated fallback may cover more of the target than the primary regex.
-          if (overlaps.some(other => other.strategy !== 'regex' ||
-              match.index > other.index || end < other.index + other[0].length ||
-              match[0].length === other[0].length)) continue;
-          for (const other of overlaps) accepted.splice(accepted.indexOf(other), 1);
-        }
-        match.replacer = rule.replacer ?? p.replacer;
-        match.strategy = index ? typeof rule.pattern === 'string' ? 'string-fallback' : 'regex-fallback' : 'regex';
-        accepted.push(match);
-      }
-    }
-    if (accepted.length) out.push({ file: fname, content, matches: accepted.sort((a, b) => a.index - b.index) });
-  }
-  return out;
-}
 
 let applied = 0, failed = 0;
 const unverified = new Set();
-const skips = { version: 0, covered: 0, stale: 0, unverified: 0, pending: 0, unchanged: 0 };
+const skips = { covered: 0, stale: 0, unverified: 0, pending: 0, unchanged: 0 };
 const appliedIds = new Set();
 
 const astMatches = new Map([...AST_PATCH_IDS, ...PENTEST_AST_PATCH_IDS].map(id => [id, []]));
@@ -208,32 +146,19 @@ const astPatched = new Set();
 const astSkipped = new Map();
 const astEdits = new Map();
 const promptSourcePaths = new Set();
+// The scan reads the whole graph; its pool stays open for the AST flush and
+// for matching the regex patches.
+const scanners = createExecutor(count, shard => ({ files, shard: shardFiles[shard] }), graphAnalysis);
 try {
-  const readContext = name => {
-    const content = files[name];
-    if (content === undefined) return;
-    return getCachedPatchContext(content, name, specifier => {
-      if (typeof specifier !== 'string') return;
-      const target = specifier.startsWith('file:') ? fileURLToPath(specifier) :
-        resolvePath(dirname(name), specifier.replaceAll('\\', sep));
-      return readContext(target);
-    });
-  };
-  for (const [file, content] of Object.entries(files)) {
-    let tree;
-    const readTree = () => tree ??= parsePatchSource(content);
-    const result = scanAstPatches(content, readTree, () => readContext(file));
-    const upstreamRanges = [];
-    for (const id of AST_PATCH_IDS) {
-      for (const m of result[id].matches) upstreamRanges.push([m.start, m.end]);
-      upstreamRanges.push(...result[id].protected);
-    }
-    const pentest = scanPentestPatches(content, upstreamRanges, readTree, promptScans);
-    if (tree) graphAnalysis?.capture(content, file, tree);
+  const scanned = await scanners.map('scan', Object.keys(files).map(file => ({ shard: shardOf(file), file, capture: !!graphAnalysis })));
+  for (const { file, result, pentest, summary, record } of scanned) {
+    const content = files[file];
+    if (summary) graphAnalysis.remember(files[file], summary);
+    if (record) promptScans.set(content, { ...record, code: content });
     for (const scan of [result, pentest]) {
       for (const [id, found] of Object.entries(scan)) {
         const matches = found.fallbackMatches?.length ? [...found.matches, ...found.fallbackMatches] : found.matches;
-        if ((PENTEST_REQUIRED.has(id) || id === 'cli-branding' || id === 'pentest-prompt-rewrite') && (found.present || found.patched || matches.length || found.skipped)) {
+        if (PROMPT_AUDIT_IDS.has(id) && (found.present || found.patched || matches.length || found.skipped)) {
           promptSourcePaths.add(file);
         }
         if (found.present || found.fallbackMatches?.length) astPresent.add(id);
@@ -243,40 +168,50 @@ try {
       }
     }
   }
+  await scanners.map('release', Array.from({ length: scanners.size }, (_, shard) => ({ shard })));
 } catch (error) {
   console.error(`AST scan failed: ${error.message}. Source files were not changed.`);
   process.exit(1);
 }
-releasePatchContexts();
+
+// A regex patch matches over the pool's shards, one job per shard, and a patch
+// that matched nothing looks for its anchors the same way. A thread's copy of
+// the graph lags behind this one's, so the files rewritten since the previous
+// job travel with it.
+const stale = Array.from({ length: count }, () => ({}));
+const regexChanged = new Set();
+const overShards = async (kind, job) => {
+  const found = await scanners.map(kind, stale.map((changed, shard) => ({ shard, ...job, changed })));
+  found.forEach((_, shard) => { stale[shard] = {}; });
+  return found;
+};
+const collectMatches = async p => {
+  const rules = [p, ...(p.fallbacks ?? [])];
+  return (await overShards('match', { patch: p.id })).flat().map(({ file, matches }) => ({ file, content: files[file],
+    matches: matches.map(({ index, rule, strategy, groups }) =>
+      Object.assign(groups, { index, strategy, replacer: rules[rule].replacer ?? p.replacer })) }));
+};
+// Whether any current source still carries one of the anchors.
+const hasAnchor = async anchors => (await overShards('anchors', { anchors })).some(Boolean);
 
 let astFlushed = false;
 for (const p of [...patches.filter(p => p.ast), ...patches.filter(p => !p.ast)]) {
   if (!p.ast && !astFlushed) {
     try {
+      const rewritten = [];
       for (const [file, edits] of astEdits) {
         files[file] = applyAstEdits(files[file], edits);
-        const tree = parsePatchSource(files[file]);
-        graphAnalysis?.capture(files[file], file, tree);
+        stale[shardOf(file)][file] = files[file];
+        rewritten.push({ shard: shardOf(file), file, content: files[file], capture: !!graphAnalysis });
       }
+      for (const { file, summary } of await scanners.map('summarize', rewritten)) graphAnalysis?.remember(files[file], summary);
     } catch (error) {
       console.error(`AST rewrite failed: ${error.message}. Source files were not changed.`);
       process.exit(1);
     }
     astFlushed = true;
   }
-  if (p.versions && /^\d+\.\d+\.\d+$/.test(version) && !Bun.semver.satisfies(version, p.versions)) {
-    console.log(`  ⏭  [${p.id}] ${p.name} (outside supported versions: ${p.versions})`);
-    skips.version++;
-    continue;
-  }
-  const preferredRule = p.fallbackFor?.find(id => appliedIds.has(id));
-  const fileMatches = (p.ast ? astMatches.get(p.id) : collectMatches(p))
-    .filter(fm => !p.fallbackFor?.some(id => appliedIds.has(id) && fm.content.includes(`/*clawgod:${id}*/`)));
-  if (preferredRule && !fileMatches.length) {
-    console.log(`  ⏭  [${p.id}] ${p.name} (covered by applied rule: ${preferredRule})`);
-    skips.covered++;
-    continue;
-  }
+  const fileMatches = p.ast ? astMatches.get(p.id) : await collectMatches(p);
   let fileChangedCount = 0;
   const strategies = new Map();
 
@@ -301,12 +236,12 @@ for (const p of [...patches.filter(p => p.ast), ...patches.filter(p => !p.ast)])
     const sentinels = p.ast ? [p.id] :
       (Array.isArray(p.sentinel) ? p.sentinel : [p.sentinel])
         .filter(s => typeof s === 'string' && s.length > 0);
-    const anchorPresent = p.ast ? astPresent.has(p.id) :
-      sentinels.length > 0 && Object.values(files).some(content => hasPatchAnchors(content, [sentinels]));
+    const anchorPresent = p.ast ? astPresent.has(p.id) : sentinels.length > 0 && await hasAnchor(sentinels);
     const coveringRule = p.coveredBy?.find(id => appliedIds.has(id));
     // A text rule is covered only when its original anchor was removed.
     if (coveringRule && (p.sentinel === undefined || !anchorPresent &&
-        sentinels.length > 0 && Object.values(originalFiles).some(content => hasPatchAnchors(content, [sentinels])))) {
+        sentinels.length > 0 && Object.entries(originalFiles).some(([file, content]) =>
+          files[file] !== content && hasPatchAnchors(content, [sentinels])))) {
       console.log(`  ⏭  [${p.id}] ${p.name} (covered by applied rule: ${coveringRule})`);
       skips.covered++;
       continue;
@@ -338,10 +273,8 @@ for (const p of [...patches.filter(p => p.ast), ...patches.filter(p => !p.ast)])
     continue;
   }
 
-  const uniqueLimit = p.unique ? 1 : Infinity;
   let appliedFiles = 0;
   for (const fm of fileMatches) {
-    if (appliedFiles >= uniqueLimit) break;
     let count = 0;
     const replacements = [];
     for (const m of fm.matches) {
@@ -362,6 +295,8 @@ for (const p of [...patches.filter(p => p.ast), ...patches.filter(p => !p.ast)])
     }
     if (replacements.length) {
       files[fm.file] = applyAstEdits(fm.content, replacements);
+      regexChanged.add(fm.file);
+      stale[shardOf(fm.file)][fm.file] = files[fm.file];
       if (fm.content !== originalFiles[fm.file] && fm.content !== files[fm.file]) releasePatchSource(fm.content);
     }
     if (count > 0) appliedFiles++;
@@ -390,15 +325,25 @@ for (const p of [...patches.filter(p => p.ast), ...patches.filter(p => !p.ast)])
   }
 }
 
+if (graphAnalysis && regexChanged.size) {
+  try {
+    const rewritten = [...regexChanged].map(file => ({ shard: shardOf(file), file, content: files[file], capture: true }));
+    for (const { file, summary } of await scanners.map('summarize', rewritten)) graphAnalysis.remember(files[file], summary);
+  } catch (error) {
+    console.error(`Regex rewrite failed: ${error.message}. Source files were not changed.`);
+    process.exit(1);
+  }
+}
 astMatches.clear();
 astEdits.clear();
+await scanners.close();
 
 console.log(`\n${'─'.repeat(55)}`);
 const skipped = Object.values(skips).reduce((total, count) => total + count, 0);
 console.log(`  Result: ${applied} applied, ${skipped} skipped, ${failed} failed`);
 if (skipped) console.log('  Skipped by reason: ' + Object.entries(skips).filter(([, n]) => n).map(([reason, n]) => `${reason}=${n}`).join(', '));
 if (unverified.size) {
-  console.log(`  ⚠️  ${unverified.size} feature patch(es) have unverified or partial coverage. Unmatched sites keep upstream behavior.`);
+  console.log(`  ⚠️  ${unverified.size} internal rule(s) have unverified or partial coverage. Unmatched sites keep upstream behavior.`);
 }
 
 if (failed > 0) {
@@ -407,9 +352,12 @@ if (failed > 0) {
 }
 
 if (!dryRun && !verify && applied > 0) {
+  const pruneCount = workerCount(Object.keys(files).length, 2);
+  const pruneShardOf = createShards(files, pruneCount);
+  const pruner = createExecutor(pruneCount, () => ({ names: Object.keys(files) }), graphAnalysis);
   try {
     // Every changed source is parsed by the pruner's refresh before it returns.
-    const pruned = pruneRuntimeGraph(files, originalFiles, graphAnalysis);
+    const pruned = await pruneRuntimeGraph(files, originalFiles, graphAnalysis, createPruneRunner(pruner, pruneShardOf));
     const removedCount = Object.keys(files).length - Object.keys(pruned).length;
     files = pruned;
     if (removedCount > 0) {
@@ -418,43 +366,45 @@ if (!dryRun && !verify && applied > 0) {
   } catch (error) {
     console.error(`Pentest prune failed: ${error.message}. Source files were not changed.`);
     process.exit(1);
-  }
+  } finally { await pruner.close(); }
 }
 
 if (promptRequired && !dryRun) {
   const hooks = new Set();
   let finalized = false;
-  for (const [file, content] of Object.entries(files)) {
-    if (!verify) {
-      try {
-        let next = content;
-        // Structural edits and pruning can reintroduce host prose. Finish policy
-        // cleanup first so it cannot hide branding edits in the same template.
-        for (const scan of [scanFinalPolicyEdits, scanFinalBrandingEdits]) {
-          const edits = scan(next, promptScans);
-          if (edits === null) continue;
-          promptSourcePaths.add(file);
-          if (!edits.length) continue;
-          const previous = next;
-          next = applyAstEdits(next, edits);
-          parsePatchSource(next);
-          releasePatchSource(previous);
-          finalized = true;
-        }
-        files[file] = next;
-      } catch (error) {
-        console.error(`Application prompt cleanup failed in ${relative(__dirname, file)}: ${error.message}; source files were not changed.`);
-        process.exit(1);
-      }
+  // Audit every surviving prompt module, reusing exact-source scan results.
+  const jobs = Object.entries(files).map(([file, content], index) => ({ index, file, content, verify,
+    promptSource: promptSourcePaths.has(file), record: promptScans.get(content) }));
+  const pending = [], finished = new Array(jobs.length);
+  let finishers;
+  try {
+    for (const job of jobs) {
+      const record = job.record;
+      if (record && (!record.brandingCandidate || record.brandingEdits?.length === 0) &&
+          (!record.anchored || !record.results['pentest-prompt-rewrite'].matches.length)) {
+        try { finished[job.index] = finalize({ promptScans }, job); }
+        catch (error) { throw Object.assign(error, { file: job.file }); }
+      } else pending.push(job);
     }
-    // Audit every surviving prompt module, reusing exact-source scan results.
-    if (!promptSourcePaths.has(file)) continue;
-    try {
-      for (const id of findAppliedPromptHooks(files[file], undefined, promptScans)) hooks.add(id);
-    } catch (error) {
-      console.error(`Required application prompt verification failed in ${relative(__dirname, file)}: ${error.message}; source files were not changed.`);
-      process.exit(1);
+    if (pending.length) {
+      const finishCount = workerCount(pending.length, 2);
+      const finishShardOf = createShards(Object.fromEntries(pending.map(job => [job.file, job.content])), finishCount);
+      finishers = createExecutor(finishCount, () => ({}));
+      const results = await finishers.map('finalize', pending.map(job => ({ ...job, shard: finishShardOf(job.file) })));
+      for (const [index, result] of results.entries()) finished[pending[index].index] = result;
     }
+  } catch (error) {
+    const file = error.file ?? pending[error.index]?.file;
+    const where = file ? relative(__dirname, file) : 'the graph';
+    console.error(error.stage === 'verify'
+      ? `Required application prompt verification failed in ${where}: ${error.message}; source files were not changed.`
+      : `Application prompt cleanup failed in ${where}: ${error.message}; source files were not changed.`);
+    process.exit(1);
+  } finally { await finishers?.close(); }
+  for (const [index, { content, finalized: changed, hooks: found }] of finished.entries()) {
+    if (changed) files[jobs[index].file] = content;
+    finalized ||= changed;
+    for (const id of found) hooks.add(id);
   }
   if (finalized) applied++;
   const missing = [...PENTEST_REQUIRED].filter(id => !hooks.has(id));
@@ -471,10 +421,6 @@ if (!dryRun && !verify && applied > 0) {
     .map(([name]) => relative(__dirname, name).replaceAll('\\', '/')).sort();
   const probeEntry = 'export async function loadProbes() {\n' + probeModules
     .map(name => `  await import(${JSON.stringify('./' + name)});`).join('\n') + '\n}\n';
-  if (!existsSync(BACKUP)) {
-    copyFileSync(TARGET, BACKUP);
-    console.log(`  📦 Backup: ${BACKUP}`);
-  }
   const staged = [];
   try {
     if (existsSync(join(__dirname, '.compiled-runtime'))) unlinkSync(join(__dirname, '.compiled-runtime'));
@@ -503,7 +449,7 @@ if (!dryRun && !verify && applied > 0) {
       try { unlinkSync(full); } catch {}
     }
   }
-  console.log(`  📝 Written: ${staged.length} file(s), ${Object.keys(files).length - staged.length} unchanged ${isGraph ? '(graph)' : ''}`);
+  console.log(`  📝 Written: ${staged.length} file(s), ${Object.keys(files).length - staged.length} unchanged (graph)`);
 }
 
 console.log(`${'═'.repeat(55)}\n`);

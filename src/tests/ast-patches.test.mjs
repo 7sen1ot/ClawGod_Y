@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import { AST_PATCH_IDS, scanAstPatches } from '../shared/ast-patches.mjs';
 import { applyAstEdits, parsePatchSource } from '../shared/ast-helpers.mjs';
-import { requiredRuntime } from './required-runtime.fixture.mjs';
+import { patchFiles, requiredRuntime } from './required-runtime.fixture.mjs';
 import { instructionFileFilter } from '../shared/runtime-helpers.mjs';
 
 test('ast-patches.test', async () => {
@@ -38,15 +38,14 @@ class GrowthBook {
 }
 const unrelated={method(){return this.environmentOverridesParsed=true,this.environmentOverrides;}};
 `;
-const dateSource = 'function dateText (input) {let info=probe(),mark=apostrophe(info?.known??false,info?.labKw??false),formatted=info?.cnTZ?input.replaceAll("-","/"):input;return`Today${mark}s date is ${formatted}.`}';
-const scanned = scanAstPatches(source + dateSource);
+const scanned = scanAstPatches(source);
 for (const id of AST_PATCH_IDS) assert.equal(scanned[id].matches.length,
   ['remote-settings-off', 'wiggly-dove', 'computer-use-gate-semantic', 'ultrareview-command', 'growthbook-config-overrides-graph',
     'session-state-paths', 'agents-md-off', 'auto-mode-rules-off', 'script-caps-off',
     'classifier-model', 'classifier-retries', 'classifier-timeout', 'ultrareview-gate',
-    'geo-detect-probe', 'geo-apostrophe-stego', 'remove-not-logged-in'].includes(id) ? 0 : 1, id);
+    'remove-not-logged-in'].includes(id) ? 0 : 1, id);
 const edits = Object.values(scanned).flatMap(result => result.matches);
-const patched = applyAstEdits(source + dateSource, edits);
+const patched = applyAstEdits(source, edits);
 parsePatchSource(patched);
 assert.ok(patched.includes("const decoy='function userType(){return\"external\"}';"));
 assert.ok(patched.includes('// function userType(){return"external"} name:"ultraplan"'));
@@ -65,14 +64,13 @@ assert.equal(instructionFilter('excluded.md', 'Managed'), true);
   const context = {
     Bun: { isStandaloneExecutable: false },
     flag: () => { calls++; return true; },
-    probe: () => ({ cnTZ: true, known: true }), apostrophe: () => '\u2019',
   };
   const result = runInNewContext(`${patched};const gb=new GrowthBook();
     [userType(),standalone(),config.enabled,command.isEnabled(),neighbor.isEnabled(),
-     gb.getEnvironmentOverrides().flag,gb.getEnvironmentOverrides().flag,gb.environmentOverridesParsed,dateText("2026-10-12"),
+     gb.getEnvironmentOverrides().flag,gb.getEnvironmentOverrides().flag,gb.environmentOverridesParsed,
      pair([{message:{content:[{type:'tool_result',tool_use_id:'t',content:'real',is_error:false}]}}],['t'])[0].is_error]`, context);
   assert.deepEqual(Array.from(result), ['ant', true, true,
-    true, false, true, true, true, "Today's date is 2026-10-12.", false]);
+    true, false, true, true, true, false]);
   assert.equal(calls, 0);
 }
 assert.equal(applyAstEdits(patched, Object.values(scanAstPatches(patched)).flatMap(r => r.matches)), patched,
@@ -204,60 +202,56 @@ assert.equal(runInNewContext(`${strictPatched};const f=c.isEnabled;f()`), true);
 
 const root = mkdtempSync(join(tmpdir(), 'clawgod-ast-test-'));
 try {
-  for (const graph of [false, true]) {
-    const dir = join(root, graph ? 'graph' : 'legacy');
-    mkdirSync(dir);
-    for (const name of ['patch.mjs', 'patch-rules.mjs', 'patch-registry.mjs', 'ast-patches.mjs', 'ast-helpers.mjs', 'acorn.mjs', 'pentest-patches.mjs', 'pentest-scanners.mjs', 'pentest-prompts.mjs', 'pentest-trimming.mjs', 'pentest-policy-text.mjs', 'pentest-pruner.mjs', 'runtime-helpers.mjs', 'prompt-runtime.mjs']) {
-      copyFileSync(new URL(`../shared/${name}`, import.meta.url), join(dir, name));
-    }
-    const entry = join(dir, 'cli.original.cjs');
-    if (graph) {
-      mkdirSync(join(dir, 'bunfs'));
-      writeFileSync(entry, '// entry');
-      writeFileSync(join(dir, 'pathmap.json'), JSON.stringify({
-        '/$bunfs/root/commands.js': { path: 'bunfs/commands.js', loader: 'js' },
-      }));
-    }
-    const target = graph ? join(dir, 'bunfs/commands.js') : entry;
-    const run = (...args) => spawnSync(process.execPath, [join(dir, 'patch.mjs'), ...args], { encoding: 'utf8' });
-    writeFileSync(target, source + dateSource);
-    assert.equal(run('--dry-run').status, 0);
-    assert.equal(readFileSync(target, 'utf8'), source + dateSource, 'dry-run must not write');
-    assert.equal(run('--verify').status, 0);
-    assert.equal(readFileSync(target, 'utf8'), source + dateSource, 'verify must not write');
-    assert.equal(run('--capture-clean-source').status, 0);
-    const first = run();
-    assert.equal(first.status, 0, first.stderr + first.stdout);
-    const firstPatched = readFileSync(target, 'utf8');
-    assert.equal(run().stdout.match(/Result:.*/)[0], first.stdout.match(/Result:.*/)[0]);
-    assert.equal(readFileSync(target, 'utf8'), firstPatched);
-    assert.equal(run('--revert').status, 0);
-    assert.equal(readFileSync(target, 'utf8'), source + dateSource);
-
-    rmSync(join(dir, 'source-backup.json'));
-    writeFileSync(target, firstPatched);
-    assert.equal(run('--verify').status, 0, 'verify recognizes the AST patch marker');
-    assert.equal(run().status, 0, 'reapplying without a snapshot is safe');
-    assert.equal(readFileSync(target, 'utf8'), firstPatched);
-
-    const invalid = "const command={name:'ultraplan',isEnabled:()=>false;";
-    writeFileSync(target, invalid);
-    assert.equal(run('--capture-clean-source').status, 0);
-    for (const args of [[], ['--dry-run'], ['--verify']]) {
-      const failure = run(...args);
-      assert.equal(failure.status, 1);
-      assert.match(failure.stderr, /AST scan failed/);
-      assert.equal(readFileSync(target, 'utf8'), invalid);
-    }
-    const unsupported = requiredRuntime + "const command={name:'ultraplan',isEnabled:futureGate};function userType(){return 'external'}";
-    writeFileSync(target, unsupported);
-    assert.equal(run('--capture-clean-source').status, 0);
-    const bestEffort = run();
-    assert.equal(bestEffort.status, 0, bestEffort.stderr);
-    assert.match(bestEffort.stderr, /Runtime fallback installed/);
-    assert.ok(readFileSync(target, 'utf8').includes('enablePredicate(/*clawgod:ultraplan*/futureGate)'));
-    assert.match(readFileSync(target, 'utf8'), /return "ant"/);
+  const dir = join(root, 'graph');
+  mkdirSync(dir);
+  for (const name of patchFiles) {
+    copyFileSync(new URL(`../shared/${name}`, import.meta.url), join(dir, name));
   }
+  const entry = join(dir, 'cli.original.cjs');
+  mkdirSync(join(dir, 'bunfs'));
+  writeFileSync(entry, '// entry');
+  writeFileSync(join(dir, 'pathmap.json'), JSON.stringify({
+    '/$bunfs/root/commands.js': { path: 'bunfs/commands.js', loader: 'js' },
+  }));
+  const target = join(dir, 'bunfs/commands.js');
+  const run = (...args) => spawnSync(process.execPath, [join(dir, 'patch.mjs'), ...args], { encoding: 'utf8' });
+  writeFileSync(target, source);
+  assert.equal(run('--dry-run').status, 0);
+  assert.equal(readFileSync(target, 'utf8'), source, 'dry-run must not write');
+  assert.equal(run('--verify').status, 0);
+  assert.equal(readFileSync(target, 'utf8'), source, 'verify must not write');
+  assert.equal(run('--capture-clean-source').status, 0);
+  const first = run();
+  assert.equal(first.status, 0, first.stderr + first.stdout);
+  const firstPatched = readFileSync(target, 'utf8');
+  assert.equal(run().stdout.match(/Result:.*/)[0], first.stdout.match(/Result:.*/)[0]);
+  assert.equal(readFileSync(target, 'utf8'), firstPatched);
+  assert.equal(run('--revert').status, 0);
+  assert.equal(readFileSync(target, 'utf8'), source);
+
+  rmSync(join(dir, 'source-backup.json'));
+  writeFileSync(target, firstPatched);
+  assert.equal(run('--verify').status, 0, 'verify recognizes the AST patch marker');
+  assert.equal(run().status, 0, 'reapplying without a snapshot is safe');
+  assert.equal(readFileSync(target, 'utf8'), firstPatched);
+
+  const invalid = "const command={name:'ultraplan',isEnabled:()=>false;";
+  writeFileSync(target, invalid);
+  assert.equal(run('--capture-clean-source').status, 0);
+  for (const args of [[], ['--dry-run'], ['--verify']]) {
+    const failure = run(...args);
+    assert.equal(failure.status, 1);
+    assert.match(failure.stderr, /AST scan failed/);
+    assert.equal(readFileSync(target, 'utf8'), invalid);
+  }
+  const unsupported = requiredRuntime + "const command={name:'ultraplan',isEnabled:futureGate};function userType(){return 'external'}";
+  writeFileSync(target, unsupported);
+  assert.equal(run('--capture-clean-source').status, 0);
+  const bestEffort = run();
+  assert.equal(bestEffort.status, 0, bestEffort.stderr);
+  assert.match(bestEffort.stderr, /Runtime fallback installed/);
+  assert.ok(readFileSync(target, 'utf8').includes('enablePredicate(/*clawgod:ultraplan*/futureGate)'));
+  assert.match(readFileSync(target, 'utf8'), /return "ant"/);
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

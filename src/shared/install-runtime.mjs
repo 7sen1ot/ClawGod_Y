@@ -73,7 +73,7 @@ exec ${shellQuote(process.execPath)} "$CLAWGOD_RUNTIME_DIR/cli.mjs" "$@"
 
 function updatePath() {
   if (!windows) {
-    if (!(process.env.PATH || '').split(sep === '\\' ? ';' : ':').includes(binDir)) console.log(`Add ${binDir} to PATH to run clawgod.`);
+    if (!(process.env.PATH || '').split(':').includes(binDir)) console.log(`Add ${binDir} to PATH to run clawgod.`);
     return;
   }
   const result = spawnSync('powershell.exe', ['-NoProfile', '-Command',
@@ -88,7 +88,7 @@ export function uninstallRuntime() {
   console.log('ClawGod_Y uninstalled. Provider settings and session data were retained.');
 }
 
-export function installRuntime(version) {
+function installRuntime(version) {
   if (!/^(?:latest|stable|\d+\.\d+\.\d+)$/.test(version)) throw new Error('Usage: install-runtime.mjs [latest|stable|<version>|--uninstall]');
   const runtimeVersion = JSON.parse(readFileSync(join(sourceDir, 'runtime-version.json'), 'utf8'));
   if (typeof runtimeVersion.bun !== 'string') throw new Error('Runtime metadata is incomplete. Build or extract clawgod-runtime.tar.gz before installing.');

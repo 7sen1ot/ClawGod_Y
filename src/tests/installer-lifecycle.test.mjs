@@ -4,8 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { payloads } from '../install-files.mjs';
-import { featuresMeta } from '../shared/patch-registry.mjs';
+import { defaultFeatures, payloads } from '../shared/runtime-files.mjs';
 
 test('installer-lifecycle.test', async () => {
 
@@ -29,11 +28,10 @@ try {
   mkdirSync(commands);
   writeFileSync(join(commands, 'rg'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   for (const name of payloads) {
-    if (['features-meta.json', 'runtime-version.json'].includes(name)) continue;
+    if (name === 'runtime-version.json') continue;
     copyFileSync(new URL(name.startsWith('uninstall.') ? '../templates/' + name : '../shared/' + name, import.meta.url), join(runtime, name));
   }
-  copyFileSync(new URL('../shared/features.json', import.meta.url), join(runtime, 'features.json'));
-  writeFileSync(join(runtime, 'features-meta.json'), JSON.stringify(featuresMeta()));
+  writeFileSync(join(runtime, 'features.json'), JSON.stringify(defaultFeatures, null, 2) + '\n');
   writeFileSync(join(runtime, 'runtime-version.json'), JSON.stringify({ version: '0.0.0-ci', upstreamVersion: 'stable',
     bun: JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).engines.bun }));
   writeFileSync(join(runtime, 'npm-fetch.mjs'), `import{mkdirSync,copyFileSync,writeFileSync}from'node:fs';import{join}from'node:path';

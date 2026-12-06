@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
-import { PATCHES, isRequiredPatch } from '../shared/patch-registry.mjs';
+import { PATCHES, PATCH_RULES, isRequiredPatch } from '../shared/patch-registry.mjs';
 
-const [logPath, platform, versionArg] = process.argv.slice(2);
-if (!logPath || !['linux', 'macos', 'windows'].includes(platform) || versionArg && !/^\d+\.\d+\.\d+$/.test(versionArg)) {
-  throw new Error('Usage: bun check-patch-coverage.mjs <install-log> <linux|macos|windows> [claude-version]');
+const [logPath, platform] = process.argv.slice(2);
+if (!logPath || !['linux', 'macos', 'windows'].includes(platform)) {
+  throw new Error('Usage: bun check-patch-coverage.mjs <install-log> <linux|macos|windows>');
 }
 
 const bytes = readFileSync(logPath);
@@ -13,12 +13,10 @@ const start = log.lastIndexOf('Mode: APPLY');
 const summary = start < 0 ? null : log.slice(start)
   .match(/Result:\s*(\d+) applied,\s*(\d+) skipped,\s*(\d+) failed/);
 if (!summary) throw new Error('Patch APPLY result is missing from the install log');
-const sourceVersion = log.slice(0, start).match(/Target: cli\.original\.cjs \(v(\d+\.\d+\.\d+)\)[^\n]*\s*$/)?.[1];
-const installedVersion = versionArg || sourceVersion;
-if (!installedVersion) throw new Error('Installed Claude version is missing from the install log');
-if (versionArg && sourceVersion && versionArg !== sourceVersion) throw new Error('Claude version argument does not match the install log');
+const version = log.slice(0, start).match(/Target: cli\.original\.cjs \(v(\d+\.\d+\.\d+)\)[^\n]*\s*$/)?.[1];
+if (!version) throw new Error('Installed Claude version is missing from the install log');
 
-const expected = new Map(PATCHES.map(patch => [patch.id, patch]));
+const expected = new Map(PATCH_RULES.map(patch => [patch.id, patch]));
 const results = new Map(), partials = new Map(), covered = [];
 const errors = [], warnings = new Map();
 const reportGap = (id, message) => {
@@ -27,7 +25,7 @@ const reportGap = (id, message) => {
   else if (isRequiredPatch(patch)) errors.push(`Required patch coverage gap: [${id}] ${message}`);
   else warnings.set(id, message);
 };
-if (expected.size !== PATCHES.length) errors.push('Patch registry contains duplicate IDs');
+if (expected.size !== PATCH_RULES.length) errors.push('Patch rules contain duplicate IDs');
 if (Number(summary[3]) !== 0) errors.push(`Patcher reported ${summary[3]} failed patches`);
 const body = log.slice(start, start + summary.index);
 let records = 0;
@@ -66,18 +64,15 @@ for (const raw of body.split(/\r?\n/)) {
   const covering = message.match(/ \(covered by applied rule: ([\w-]+)\)$/);
   if (icon === '⏭' && covering) {
     const coveringId = covering[1];
-    if (![...(patch.coveredBy ?? []), ...(patch.fallbackFor ?? [])].includes(coveringId)) {
+    if (!(patch.coveredBy ?? []).includes(coveringId)) {
       errors.push(`Undeclared covering rule: ${id} -> ${coveringId}`);
     }
     covered.push([id, coveringId]);
     continue;
   }
-  const outOfRange = message.match(/ \(outside supported versions: (.+)\)$/);
-  if (icon === '⏭' && outOfRange && patch.versions === outOfRange[1] &&
-      !Bun.semver.satisfies(installedVersion, patch.versions)) continue;
-  const missing = message.match(/ \((not present in this version|no matching anchor; application cannot be verified|0 matches, no sentinel — cannot verify|no change needed)\)$/);
+  const missing = message.match(/ \((no matching anchor; application cannot be verified|0 matches, no sentinel — cannot verify|no change needed)\)$/);
   const stale = / — (?:regex|AST matcher) stale,/.test(message);
-  // Legacy "not present" rows are also uncertain: absence of a match is not proof of absence.
+  // Absence of a match is not proof of absence.
   if (!missing && !stale) errors.push(`Unrecognized patch result: [${id}] ${message}`);
   else reportGap(id, message);
 }
@@ -88,7 +83,7 @@ for (const [id, coveringId] of covered) {
 for (const id of partials.keys()) {
   if (results.get(id) !== '✅') errors.push(`Partial coverage has no applied patch result: ${id}`);
 }
-if (records !== PATCHES.length || observed.applied === 0) errors.push(`Patch report is empty or incomplete (expected ${PATCHES.length} registered rules)`);
+if (records !== PATCH_RULES.length || observed.applied === 0) errors.push(`Patch report is empty or incomplete (expected ${PATCH_RULES.length} internal rules)`);
 if (observed.applied !== Number(summary[1]) || observed.skipped !== Number(summary[2]) || observed.failed !== Number(summary[3])) {
   errors.push('Patch status counts do not match the summary');
 }
@@ -97,5 +92,5 @@ if (errors.length) {
   for (const error of errors) console.error(`::error::${error}`);
   process.exit(1);
 }
-console.log(`Patch coverage (${platform}, Claude ${installedVersion}, ${PATCHES.length} rules): ${summary[0]}; ` +
+console.log(`Patch coverage (${platform}, Claude ${version}, ${PATCHES.length} feature patches, ${PATCH_RULES.length} internal rules): ${summary[0]}; ` +
   (warnings.size ? `${warnings.size} optional rule(s) not fully verified; full feature coverage is not confirmed` : 'all reported patches verified'));

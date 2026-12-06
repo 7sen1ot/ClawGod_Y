@@ -2,11 +2,12 @@
 /** @typedef {import('./patch-types.js').PatchNode} PatchNode */
 /** @typedef {import('./patch-types.js').PatchScan} PatchScan */
 import {
-  AST_HELPERS, contains, containsOwn, createPatchCandidateFilter, createPatchContext,
+  AST_HELPERS, contains, containsOwn, createFunctionCandidateFilter, createPatchCandidateFilter, createPatchContext,
   hasPatchAnchors, ownReturns, parsePatchSource, walk, walkScope,
 } from './ast-helpers.mjs';
+import { sessionEntries } from './runtime-files.mjs';
 
-const { literal, propertyName, member, boolean, staticText, functionNode, declaredNames } = AST_HELPERS;
+const { literal, propertyName, member, boolean, staticText, functionNode, declaredNames, patchMarker } = AST_HELPERS;
 const thisMember = (node, name) => member(node, name) && node.object.type === 'ThisExpression';
 const isUndefined = node => node?.type === 'UnaryExpression' && node.operator === 'void' &&
   literal(node.argument, 0);
@@ -14,28 +15,25 @@ const isUndefined = node => node?.type === 'UnaryExpression' && node.operator ==
 export const AST_PATCH_IDS = [
   'user-type-ant', 'bun-standalone-executable', 'growthbook-env-overrides-graph', 'growthbook-config-overrides-graph',
   'computer-use-default', 'ultraplan',
-  'geo-stego-date', 'remote-settings-off', 'wiggly-dove',
+  'remote-settings-off', 'wiggly-dove',
   'agent-teams-graph',
   'computer-use-gate-semantic', 'ultrareview-command',
   'auto-mode-rules-off', 'script-caps-off',
   'classifier-model', 'classifier-retries', 'classifier-timeout',
-  'ultrareview-gate', 'geo-detect-probe', 'geo-apostrophe-stego', 'remove-not-logged-in',
+  'ultrareview-gate', 'remove-not-logged-in',
   'tool-result-pairing-recovery',
   'session-project-paths', 'session-history-paths', 'session-state-paths', 'instruction-files-off', 'agents-md-off',
 ];
 
-const anchors = ['external', 'isStandaloneExecutable', 'environmentOverridesParsed',
-  'pixelValidation', 'ultraplan', 's date is ', 'getEnvironmentOverrides',
+const anchors = ['enabled', 'external', 'isStandaloneExecutable', 'environmentOverridesParsed',
+  'pixelValidation', 'ultraplan', 'getEnvironmentOverrides',
   'Remote settings:', 'remote-settings.json', 'tengu_wiggly_dove', 'tengu_amber_flint',
-  'isEnabled', 'enabled', 'ultrareview', 'amber_flint', 'CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS',
+  'isEnabled', 'ultrareview', 'amber_flint', 'CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS',
   '[Tool result missing due to internal error]',
-  'projects', 'history.jsonl', 'sessions', 'tasks', 'todos', 'teams', 'plans',
-  'file-history', 'session-env', 'shell-snapshots', 'debug',
+  ...sessionEntries,
   'instructionFiles', 'claudeMdExcludes', 'sessionPath',
   '<permissions_template>', 'scriptCapsLatched', 'modelByMainModel', 'maxRetries', 'Math',
-  'tengu_review_bughunter_config', 'Asia/Shanghai', 'Asia/Urumqi',
-  '\u2019', '\u02bc', '\u02b9', 'Not logged in.'];
-const patchMarker = id => `/*clawgod:${id}*/`;
+  'tengu_review_bughunter_config', 'Not logged in.'];
 function pairingScopeResolver(tree, sentinel) {
   const scopes = new WeakMap(), writes = [];
   const declare = (scope, pattern, value) => {
@@ -131,9 +129,16 @@ function hasRemoteSettingsReader(call, context) {
   return false;
 }
 
+// Offset of the first statement after a block's directive prologue.
+const prologueOffset = body => {
+  let insertion = body.start + 1;
+  for (const statement of body.body) {
+    if (!statement.directive) break;
+    insertion = statement.end;
+  }
+  return insertion - body.start;
+};
 function scanSessionPaths(tree, code, context, results, edit) {
-  const entries = new Set(['projects', 'history.jsonl', 'sessions', 'tasks', 'todos', 'teams',
-    'plans', 'file-history', 'session-env', 'shell-snapshots', 'debug']);
   const isConfigRoot = node => {
     const value = context.resolve(node);
     if (value?.node?.type !== 'CallExpression' || value.node.arguments.length) return false;
@@ -146,7 +151,9 @@ function scanSessionPaths(tree, code, context, results, edit) {
       results['session-state-paths'].protected.push([node.start, node.end]);
       return false;
     }
-    if (functionNode(node) && node.body.type === 'BlockStatement' &&
+    const candidate = functionNode(node) && node.body.type === 'BlockStatement'
+      ? createFunctionCandidateFilter(node.body) : undefined;
+    if (candidate && candidate(['claudeMdExcludes'], true) &&
         containsOwn(node.body, child => member(child, 'claudeMdExcludes'))) {
       const values = ownReturns(node.body).map(({ argument }) =>
         argument?.type === 'SequenceExpression' ? argument.expressions.at(-1) : argument);
@@ -169,7 +176,7 @@ function scanSessionPaths(tree, code, context, results, edit) {
           `(globalThis.__clawgodHelpers.instructionFileFilter(/*clawgod:${id}*/${code.slice(value.start, value.end)}))`);
       }
     }
-    if (functionNode(node) && node.body.type === 'BlockStatement' &&
+    if (candidate && candidate([['instructionFiles', 'projectInstructions', 'prompt.context']], true) &&
         containsOwn(node.body, child => member(child, 'instructionFiles')) &&
         containsOwn(node.body, child => member(child, 'projectInstructions')) &&
         containsOwn(node.body, child => literal(child, 'prompt.context'))) {
@@ -181,7 +188,7 @@ function scanSessionPaths(tree, code, context, results, edit) {
     if (node.type !== 'CallExpression' || node.arguments.length < 2 ||
         !(context.refers(node.callee, 'join') || context.refers(node.callee, 'resolve'))) return;
     const entry = staticText(node.arguments[1]);
-    if (!entries.has(entry) && !isConfigRoot(node.arguments[0])) return;
+    if (!sessionEntries.has(entry) && !isConfigRoot(node.arguments[0])) return;
     const id = entry === 'projects' ? 'session-project-paths' :
       entry === 'history.jsonl' ? 'session-history-paths' : 'session-state-paths';
     results[id].present = true;
@@ -210,8 +217,6 @@ export function scanAstPatches(code, readTree = () => parsePatchSource(code), re
   const classifierCandidate = isCandidate(['modelByMainModel', 'maxRetries', 'classifier-model', 'classifier-retries']);
   const timeoutCandidate = isCandidate(['Math', 'classifier-timeout']);
   const reviewCandidate = isCandidate(['enabled', 'tengu_review_bughunter_config', 'ultrareview-gate']);
-  const geoProbeCandidate = isCandidate(['Asia/Shanghai', 'Asia/Urumqi', 'geo-detect-probe']);
-  const apostropheCandidate = isCandidate(['\u2019', '\u02bc', '\u02b9', 'geo-apostrophe-stego']);
   const edit = (id, node, replacement, strategy = 'ast') => {
     results[id].matches.push({ start: node.start, end: node.end, replacement, strategy });
   };
@@ -235,12 +240,7 @@ export function scanAstPatches(code, readTree = () => parsePatchSource(code), re
       edit(id, body, `(${patchMarker(id)}${value})`);
       return true;
     }
-    let insertion = body.start + 1;
-    for (const statement of body.body) {
-      if (!statement.directive) break;
-      insertion = statement.end;
-    }
-    const offset = insertion - body.start;
+    const offset = prologueOffset(body);
     // Retain the original statements so rescans can still identify the upstream function.
     edit(id, body, `${original.slice(0, offset)};${patchMarker(id)}if(!0)return ${value};${original.slice(offset)}`);
     return true;
@@ -285,12 +285,7 @@ export function scanAstPatches(code, readTree = () => parsePatchSource(code), re
       edit(id, body, `{${override}return (${original});}`);
       return;
     }
-    let insertion = body.start + 1;
-    for (const statement of body.body) {
-      if (!statement.directive) break;
-      insertion = statement.end;
-    }
-    const offset = insertion - body.start;
+    const offset = prologueOffset(body);
     edit(id, body, `${original.slice(0, offset)};${override}${original.slice(offset)}`);
   };
 
@@ -437,36 +432,6 @@ export function scanAstPatches(code, readTree = () => parsePatchSource(code), re
           const id = 'ultrareview-gate';
           if (alreadyPatched(node, id)) results[id].patched = true;
           else { results[id].present = true; injectReturn(id, node, '!0'); }
-          return false;
-        }
-      }
-      if (geoProbeCandidate && !node.params.length &&
-          containsOwn(node.body, child => context.text(child) === 'Asia/Shanghai') &&
-          containsOwn(node.body, child => context.text(child) === 'Asia/Urumqi') &&
-          containsOwn(node.body, child => child.type === 'Property' && propertyName(child) === 'cnTZ')) {
-        const id = 'geo-detect-probe';
-        if (alreadyPatched(node, id)) results[id].patched = true;
-        else { results[id].present = true; injectReturn(id, node, 'null'); }
-        return false;
-      }
-      if (apostropheCandidate && node.params.length === 2 && values.length) {
-        const outputs = new Set();
-        const apostropheResult = (expression, budget = 16) => {
-          if (!expression || budget <= 0) return false;
-          const value = resolvedNode(expression), text = context.text(value);
-          if (["'", '\u2019', '\u02bc', '\u02b9'].includes(text)) { outputs.add(text); return true; }
-          if (value?.type === 'MemberExpression' && value.computed) {
-            const table = resolvedNode(value.object);
-            return table?.type === 'ArrayExpression' && table.elements.length === 4 &&
-              table.elements.every(element => apostropheResult(element, budget - 1));
-          }
-          return value?.type === 'ConditionalExpression' &&
-            apostropheResult(value.consequent, budget - 1) && apostropheResult(value.alternate, budget - 1);
-        };
-        if (values.every(value => apostropheResult(value)) && outputs.size === 4) {
-          const id = 'geo-apostrophe-stego';
-          if (alreadyPatched(node, id)) results[id].patched = true;
-          else { results[id].present = true; injectReturn(id, node, '"\'"'); }
           return false;
         }
       }
@@ -673,53 +638,6 @@ export function scanAstPatches(code, readTree = () => parsePatchSource(code), re
       } else if (candidate) results[id].skipped = (results[id].skipped ?? 0) + 1;
     }
 
-    if (functionNode(node) && node.params.length === 1 &&
-        node.params[0].type === 'Identifier' && !node.async && !node.generator) {
-      const id = 'geo-stego-date';
-      const partsOf = (value, budget = 32) => {
-        if (budget <= 0) return [value];
-        if (value.type === 'TemplateLiteral') return value.quasis.flatMap((quasi, index) =>
-          index < value.expressions.length ? [quasi.value.cooked ?? '', ...partsOf(value.expressions[index], budget - 1)] : [quasi.value.cooked ?? '']);
-        if (value.type === 'BinaryExpression' && value.operator === '+') return [...partsOf(value.left, budget - 1), ...partsOf(value.right, budget - 1)];
-        const text = context.text(value);
-        return [text === undefined ? value : text];
-      };
-      const fromParameter = (value, budget = 16) => {
-        if (!value || budget <= 0) return;
-        if (context.same(value, node.params[0])) return node.params[0].name;
-        if (value.type === 'MemberExpression') {
-          const object = fromParameter(value.object, budget - 1);
-          const key = value.computed ? context.text(value.property) : value.property.name;
-          if (object && key !== undefined) return `${object}[${JSON.stringify(key)}]`;
-        }
-      };
-      let candidate = false, rewritten = false;
-      if (alreadyPatched(node, id)) results[id].patched = true;
-      else for (const date of returnValues(node)) {
-        const parts = [];
-        for (const part of partsOf(date)) {
-          if (typeof part === 'string' && typeof parts.at(-1) === 'string') parts[parts.length - 1] += part;
-          else if (part !== '') parts.push(part);
-        }
-        if (parts.length !== 5 || parts[0] !== 'Today' || parts[2] !== 's date is ' || parts[4] !== '.') continue;
-        results[id].present = true;
-        candidate = true;
-        const formatted = context.resolve(parts[3]);
-        if (formatted?.context !== context || formatted.node.type !== 'ConditionalExpression') continue;
-        const { consequent, alternate } = formatted.node;
-        let raw;
-        for (const [candidate, original] of [[consequent, alternate], [alternate, consequent]]) {
-          const call = context.resolve(candidate)?.node;
-          if (call?.type !== 'CallExpression' || call.arguments.length !== 2) continue;
-          const separator = member(call.callee, 'replaceAll') && context.text(call.arguments[0]) === '-' ||
-            member(call.callee, 'replace') && call.arguments[0].regex?.pattern === '-' && call.arguments[0].regex.flags === 'g';
-          if (separator && context.text(call.arguments[1]) === '/' && context.same(call.callee.object, original)) raw = fromParameter(original);
-        }
-        if (raw) { rewritten = injectReturn(id, node, `\`Today's date is \${${raw}}.\``); break; }
-      }
-      if (candidate && !rewritten) results[id].skipped = (results[id].skipped ?? 0) + 1;
-    }
-
     if (functionNode(node) && node.params.length === 0 && !node.async && !node.generator) {
       const statements = node.body.type === 'BlockStatement'
         ? node.body.body.filter(statement => !statement.directive && statement.type !== 'EmptyStatement') : [];
@@ -877,9 +795,6 @@ export function scanAstPatches(code, readTree = () => parsePatchSource(code), re
     results['wiggly-dove'].present = true;
     results['wiggly-dove'].skipped = unhandledWiggly.length;
   }
-  if (hasMissingSentinel && !pairingHandled) {
-    results['tool-result-pairing-recovery'].present = true;
-    results['tool-result-pairing-recovery'].matches = [];
-  }
+  if (hasMissingSentinel && !pairingHandled) results['tool-result-pairing-recovery'].present = true;
   return results;
 }

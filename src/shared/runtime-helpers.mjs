@@ -1,3 +1,12 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { flagDefaults, leanEnv, sessionEntries } from './runtime-files.mjs';
+import {
+  rewritePromptAssembly, prepareIdentityTemplate, cleanSummaryContent, cleanSummaryMessages,
+  brandApplicationPattern, matchesApplicationText,
+  filterDefaultPromptSections, refreshPromptSnapshot, finalizeSystemRequest, validateExtraBody,
+} from './prompt-runtime.mjs';
 
 function classifierTimeoutFloor(envValue) {
   if (typeof envValue === 'string' && envValue.trim() === '') return null;
@@ -24,10 +33,6 @@ function enablePredicate(original) {
     return result instanceof Promise ? result.then(enable) : enable(result);
   };
 }
-
-import * as fs from 'node:fs';
-import * as os from 'node:os';
-import * as path from 'node:path';
 
 function parseJsonConfig(text, source) {
   try {
@@ -61,10 +66,6 @@ function detectGrokKey(env = process.env, home = os.homedir()) {
 
 const sharedConfigDir = path.resolve(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'));
 const sessionStateDir = path.join(os.homedir(), '.clawgod', 'state');
-const sessionEntries = new Set([
-  'projects', 'history.jsonl', 'sessions', 'tasks', 'todos', 'teams',
-  'plans', 'file-history', 'session-env', 'shell-snapshots', 'debug',
-]);
 
 function sessionPath(file) {
   if (typeof file !== 'string') return file;
@@ -84,38 +85,15 @@ function instructionFileFilter(original) {
 
 const NO_OVERRIDE = Symbol('clawgod:no-override');
 const FLAG_OVERRIDES = (() => {
-  const base = {
-    tengu_destructive_command_warning: false,
-    tengu_attempt_decision_shadow: false,
-    tengu_bg_classifier_config: { useSmallFastModel: false, disableThinking: false, midTurnLlmDebounceMs: 0 },
-    tengu_kairos_brief: false,
-    tengu_amber_quartz_disabled: true,
-    tengu_chrome_auto_enable: false,
-    tengu_chrome_install_upsell: false,
-    tengu_cowork_chrome_automode_default: false,
-    tengu_desktop_upsell: false,
-    tengu_violin_tip: false,
-    tengu_vscode_feedback_survey: false,
-    tengu_vscode_onboarding: false,
-    tengu_vscode_review_upsell: false,
-    tengu_c4e_slash_upsell: false,
-  };
-  Object.assign(base,
+  return Object.assign({}, flagDefaults,
     readJsonConfig(path.join(os.homedir(), '.clawgod', 'flags.json')),
     parseJsonConfig(process.env.CLAWGOD_FLAGS || '{}', 'CLAWGOD_FLAGS'));
-  return base;
 })();
 
 function flagOverride(flag) {
   if (typeof flag !== 'string') return NO_OVERRIDE;
   return flag in FLAG_OVERRIDES ? FLAG_OVERRIDES[flag] : NO_OVERRIDE;
 }
-
-import {
-  rewritePromptAssembly, cleanPromptIdentity, prepareIdentityTemplate, cleanSummaryContent, cleanSummaryMessages,
-  brandApplicationText, brandApplicationPattern, matchesApplicationText,
-  filterDefaultPromptSections, refreshPromptSnapshot, finalizeSystemRequest, validateExtraBody,
-} from './prompt-runtime.mjs';
 
 const DEFAULT_PROVIDER_CONFIG = {
   protocol: 'anthropic',
@@ -195,23 +173,19 @@ async function probeToolTables() {
   }
 }
 
+// Generated patch code reaches these names through globalThis.__clawgodHelpers.
 export const runtimeHelpers = {
   classifierTimeoutFloor, terminalReplyDelay, enablePredicate, sessionPath, instructionFileFilter,
   NO_OVERRIDE, flagOverride, flagOverrides: FLAG_OVERRIDES,
   rewritePromptAssembly, selectApplicationPrompt: rewritePromptAssembly,
-  cleanPromptIdentity, prepareIdentityTemplate, cleanSummaryContent, cleanSummaryMessages,
-  brandApplicationText, brandApplicationPattern, matchesApplicationText,
+  prepareIdentityTemplate, cleanSummaryContent, cleanSummaryMessages,
+  brandApplicationPattern, matchesApplicationText,
   filterDefaultPromptSections, refreshPromptSnapshot, finalizeSystemRequest, validateExtraBody,
-  defaultProviderConfig: DEFAULT_PROVIDER_CONFIG, resolveProviderConfig, probeToolTables,
+  probeToolTables,
 };
 export {
-  parseJsonConfig, readJsonConfig, detectGrokKey,
-  DEFAULT_PROVIDER_CONFIG as defaultProviderConfig, resolveProviderConfig, probeToolTables,
-  classifierTimeoutFloor, terminalReplyDelay, enablePredicate, sessionPath, instructionFileFilter,
-  NO_OVERRIDE, flagOverride, FLAG_OVERRIDES as flagOverrides,
-  rewritePromptAssembly, rewritePromptAssembly as selectApplicationPrompt,
-  cleanPromptIdentity, prepareIdentityTemplate, cleanSummaryContent, cleanSummaryMessages,
-  brandApplicationText, brandApplicationPattern, matchesApplicationText,
-  filterDefaultPromptSections, refreshPromptSnapshot, finalizeSystemRequest, validateExtraBody,
+  readJsonConfig, detectGrokKey, leanEnv,
+  DEFAULT_PROVIDER_CONFIG as defaultProviderConfig, resolveProviderConfig,
+  classifierTimeoutFloor, terminalReplyDelay, instructionFileFilter,
 };
 globalThis.__clawgodHelpers = runtimeHelpers;

@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { readFileSync, existsSync, mkdirSync, writeFileSync, unlinkSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -28,20 +28,18 @@ const probeTools = process.argv.length === 3 && process.argv[2] === '--probe-too
 
 // Share Claude configuration; redirect session files through the direct-file backend.
 process.env.CLAUDE_CODE_HOVER_REST = '0';
-const { defaultProviderConfig: defaultConfig, resolveProviderConfig, readJsonConfig, detectGrokKey } = await import('./runtime-helpers.mjs');
+const { defaultProviderConfig: defaultConfig, resolveProviderConfig, readJsonConfig, detectGrokKey, leanEnv } = await import('./runtime-helpers.mjs');
 
-let config = defaultConfig;
 let resolved;
 if (!versionOnly && !probeTools) {
   mkdirSync(join(clawgodDir, 'state'), { recursive: true });
   const configFile = join(clawgodDir, 'provider.json');
+  const config = readJsonConfig(configFile, null);
   try {
-    if (existsSync(configFile)) {
-      config = JSON.parse(readFileSync(configFile, 'utf8').replace(/^\uFEFF/, ''));
-    } else {
+    if (config === null) {
       writeFileSync(configFile, JSON.stringify(defaultConfig, null, 2) + '\n');
     }
-    resolved = resolveProviderConfig(config);
+    resolved = resolveProviderConfig(config ?? defaultConfig);
   } catch (error) {
     throw new Error('[clawgod] Cannot load ' + configFile + ': ' + error.message);
   }
@@ -51,7 +49,7 @@ if (!versionOnly && !probeTools) {
 
 if (!probeTools && resolved.useProxy) {
   let _proxyKey = resolved.apiKey || '';
-  if (!_proxyKey && resolved.legacyType === 'grok') _proxyKey = detectGrokKey(process.env, homedir());
+  if (!_proxyKey && resolved.legacyType === 'grok') _proxyKey = detectGrokKey();
   if (resolved.baseURL === 'https://api.anthropic.com' || !resolved.baseURL) {
     if (resolved.legacyType === 'grok') resolved.baseURL = 'https://api.x.ai/v1';
     else throw new Error('[clawgod] openai-chat requires an explicit baseURL, for example https://example.com/v1');
@@ -100,18 +98,13 @@ if (!probeTools && resolved.effort) {
 if (!probeTools && resolved.timeoutMs) {
   process.env.API_TIMEOUT_MS ??= String(resolved.timeoutMs);
 }
-process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC ??= '1';
-process.env.DISABLE_TELEMETRY = '1';
+for (const [name, value] of Object.entries(leanEnv)) {
+  if (name === 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC') process.env[name] ??= value;
+  else process.env[name] = value;
+}
 process.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS ??= '1';
-process.env.DO_NOT_TRACK = '1';
-process.env.DISABLE_ERROR_REPORTING = '1';
-process.env.CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING = '1';
 process.env.CLAUDE_CODE_ATTRIBUTION_HEADER ??= '0';
-try { unlinkSync(join(clawgodDir, '.lean-disabled')); } catch {}
-try { unlinkSync(join(clawgodDir, '.lean-max')); } catch {}
 process.env.DISABLE_INSTALLATION_CHECKS ??= '1';
-process.env.DISABLE_AUTOUPDATER = '1';
-process.env.DISABLE_UPDATES = '1';
 process.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL ??= '1';
 process.env.USE_BUILTIN_RIPGREP ??= '1';
 process.env.BASH_DEFAULT_TIMEOUT_MS ??= '600000';

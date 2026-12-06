@@ -5,7 +5,6 @@ import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
-import { runInNewContext } from 'node:vm';
 
 test('provider.test', async () => {
 
@@ -57,7 +56,10 @@ function launch(config = {}, env = {}) {
       if (name === 'os') return { homedir: () => home };
       if (name === './openai-proxy.mjs') return proxyModule.exports;
       if (name === './cli.original.cjs') { loaded = true; return {}; }
-      if (name === './runtime-helpers.mjs') return require('../shared/runtime-helpers.mjs');
+      if (name === './runtime-helpers.mjs') {
+        const helpers = require('../shared/runtime-helpers.mjs');
+        return { ...helpers, detectGrokKey: () => helpers.detectGrokKey(proc.env, home) };
+      }
       if (name === './lean-mode.mjs') return require('../shared/lean-mode.mjs');
       if (name === './bun-ant-shim.mjs') return {};
       return require(name);

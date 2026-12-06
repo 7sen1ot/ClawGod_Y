@@ -23,13 +23,13 @@ Rerun the installer with the selected version to refresh an installation.
 ## Semantic patching
 
 The patcher uses Acorn AST nodes for patches such as `user-type-ant`,
-`bun-standalone-executable`, `ultraplan`, `geo-stego-date`, and `wiggly-dove`.
+`bun-standalone-executable`, `ultraplan`, and `wiggly-dove`.
 Upstream patch definitions live in `shared/patch-rules.mjs`; AST matchers and helpers
 live in `shared/ast-patches.mjs` and `shared/ast-helpers.mjs`.
 The patcher caches parsed candidate source, locates stable property/string names
 and grammar nodes, and splices only those node ranges. Metadata order, quote style, whitespace, and supported
 function forms do not determine the location. Comments and text inside strings
-are not patch sites for AST matchers. Other patches use string or regex matchers.
+are not patch sites for AST matchers. Other patches use regex matchers.
 
 AST edits are checked for overlap and reparsed before the regex phase. Parse
 failures abort without writing runtime source. Unmatched non-required patches
@@ -46,9 +46,9 @@ installation rollback snapshots.
 
 ## Testing
 
-From the repository root, `bun run test` builds the installers and runs the
-source, installer, proxy and issue-policy suites. Platform-specific PowerShell
-and terminal checks run in CI.
+From the repository root, `bun run test` runs every test file under `src/tests`
+and `.github/scripts`: the source, installer and proxy suites plus the CI gate
+checks. The Windows terminal check runs in CI.
 
 `bun src/tests/ast-patches.test.mjs` checks semantic locations, property
 reordering, quoted/computed keys, supported function forms, neighboring code,
@@ -57,7 +57,7 @@ and syntax-failure safety. CI runs this suite alongside the patch integration
 fixtures in `src/tests/patch.test.mjs`.
 
 `src/tests/patch.test.mjs` tests the classifier-timeout helper in
-`runtime-helpers.cjs` and runs the patcher on legacy bundles and chunk graphs.
+`runtime-helpers.mjs` and runs the patcher on chunk graphs.
 It checks Ultraplan toggles, prompt assembly hooks, metadata preservation,
 and warning/skip behavior for unsupported non-required shapes.
 The suite uses local fixtures and runs under Bun.
@@ -67,18 +67,18 @@ bun src/tests/patch.test.mjs
 ```
 
 The same suite checks the `wiggly-dove` privacy gate with renamed flag
-bindings, legacy/chunk layouts, runtime toggles, repeated patching, and stale
-matcher warnings. A bounded loopback HTTP capture verifies that automatic
-Git metadata never reaches the request while the protection is enabled.
-The patch covers this automatic metadata channel; prompts and tool results
-keep their usual behavior. If the matcher becomes stale, this non-required
-patch is skipped with a warning and the upstream behavior is retained.
+bindings, runtime toggles, repeated patching, and stale matcher warnings.
+A bounded loopback HTTP capture verifies that automatic Git metadata never
+reaches the request while the protection is enabled. The patch covers this
+automatic metadata channel; prompts and tool results keep their usual
+behavior. If the matcher becomes stale, this non-required patch is skipped
+with a warning and the upstream behavior is retained.
 
 `src/tests/bun-ant-shim.test.mjs` tests the `Bun.ant.CellSegmenter`
-implementation in `bun-ant-shim.cjs`: escape scanning, grapheme widths, style
+implementation in `bun-ant-shim.mjs`: escape scanning, grapheme widths, style
 runs, hyperlink runs, capacity reporting, and the cell/damage packing that the
-patched bundle reads back. It runs under plain Node too, because the shim
-falls back to a local width table when `Bun.stringWidth` is unavailable:
+patched bundle reads back. The shim falls back to a local width table when
+`Bun.stringWidth` is unavailable:
 
 ```bash
 bun src/tests/bun-ant-shim.test.mjs
@@ -86,7 +86,7 @@ bun src/tests/bun-ant-shim.test.mjs
 
 `src/tests/terminal-reply.test.mjs` checks the incomplete DA1 reply timer,
 normal keyboard/paste fallback, its two-second timeout, and the actual patch
-composition for legacy bundles and chunk graphs:
+composition for chunk graphs:
 
 ```bash
 bun src/tests/terminal-reply.test.mjs
@@ -96,11 +96,10 @@ While a terminal probe is pending, a lone Escape or Alt+[ may wait up to two
 seconds for a reply continuation before the original parser handles it. With
 no outstanding probe, the original input timing is unchanged.
 
-`src/tests/lean.test.mjs` exercises the full launcher with isolated settings,
-plus the Unix and Windows install/uninstall settings handling. It covers the
-single `~/.clawgod/lean-settings.json` configuration, cleanup of legacy managed
-settings, preservation of user settings, provider parity, explicit network
-environment settings, and launcher `--settings` arguments:
+`src/tests/lean.test.mjs` exercises the full launcher with isolated settings.
+It covers the single `~/.clawgod/lean-settings.json` configuration, its
+fill-only idempotent updates that preserve user values, provider parity,
+explicit network environment settings, and launcher `--settings` arguments:
 
 ```bash
 bun src/tests/lean.test.mjs
@@ -120,7 +119,7 @@ including inline system messages alongside the top-level system prompt,
 tool selection and parallel calls, images/PDFs and unsupported content errors,
 local token estimates, HTTP failures, SSE framing and fragmented UTF-8,
 usage trailers, incomplete streams, cancellation, and timeouts. The provider
-suite also checks protocol selection, legacy aliases, and configuration errors.
+suite also checks protocol selection and configuration errors.
 
 ```bash
 bun run test:proxy
@@ -140,10 +139,11 @@ request as `upstream` and other counts as `estimate` in the
 URL PDFs are forwarded as file attachments to providers that accept URLs in
 `file_data`. OpenAI's Chat Completions file input accepts base64 PDF data.
 
-In `compat-daily.yml`, `build-sources` builds the scripts and runs the source
-suite under Bun. Compatibility smoke jobs run on Linux, macOS, and Windows
-with the Bun version pinned in `.bun-version`. Daily scheduled runs at 10:00
-Asia/Shanghai check only npm's `latest` Claude version. Branch pushes, pull requests,
+In `compat-daily.yml`, `build-sources` resolves the Claude versions and runs the
+source suite plus the type and lint checks under Bun. Compatibility smoke jobs
+build the runtime archive and run on Linux, macOS, and Windows with the Bun
+version pinned in `.bun-version`. Daily scheduled runs at 01:17 Asia/Shanghai
+check only npm's `latest` Claude version. Branch pushes, pull requests,
 manual and release runs check npm's `stable` and `latest` versions. Equal versions
 run once.
 
@@ -151,14 +151,15 @@ run once.
 downloads, native extraction, compiled startup, and source fallback. Its matrix
 uses the pinned Bun version on all three platforms, plus Bun 1.3.14
 on Ubuntu. Scheduled, manual and release runs also exercise the proxy on each
-platform using the pinned Bun version. `prompt-request.integration.test.mjs` is available for manual runs.
+platform using the pinned Bun version. `prompt-request.integration.test.mjs` runs with them.
 
-`src/ci/tui-smoke.py` tests an installed CLI in a POSIX PTY or Windows ConPTY.
-It uses isolated configuration and a local mock API, types a prompt, and
-checks the rendered screen for the reply. Install its Python dependencies
-from `src/ci/tui-requirements.txt`. Windows CI runs it against the resolved Claude
-version matrix with the pinned Bun version. Terminal logs, final screens and results are
-uploaded as CI artifacts.
+`src/ci/tui-smoke.mjs` tests an installed CLI in a real terminal (ConPTY on
+Windows, PTY elsewhere). It uses isolated configuration and a local mock API,
+types a prompt, and checks the rendered screen for the reply. Its terminal
+dependencies are devDependencies, installed with `bun install --ignore-scripts`.
+Windows CI runs it for both the native fallback binary and the Bun launcher
+against the resolved Claude version matrix with the pinned Bun version.
+Terminal logs, final screens and results are uploaded as CI artifacts.
 
 `src/tests/updater.test.mjs` checks that the launcher disables native
 background updates before loading Claude, including inherited false values.
@@ -168,32 +169,31 @@ process-tree timeout cleanup, logs, and standalone version-query side effects.
 Version detection uses stdout independently of stderr and the truncated log
 tail, including split writes and interleaved/noisy diagnostics.
 It also runs the real Bun launcher when Bun is on PATH or specified through
-`CLAWGOD_TEST_BUN`. `src/windows/startup-check.test.ps1` exercises the actual
-PowerShell installer check with successful, failing and hanging child processes.
-The smoke jobs configure a dummy Chat provider before installation, check that
-the installer preserves it, and reject version probes that start a proxy listener.
+`CLAWGOD_TEST_BUN`. The smoke jobs configure a dummy Chat provider before
+installation, check that the installer preserves it, and reject version probes
+that start a proxy listener.
 
-Both installers use `startup-check.cjs` (under Bun) for `--version` and
+Both installers use `startup-check.mjs` (under Bun) for `--version` and
 `--probe-tools` checks before finalizing launchers. It runs the selected compiled
-runtime, or `cli.cjs` under Bun, with a default 30-second deadline per probe.
+runtime, or `cli.mjs` under Bun, with a default 30-second deadline per probe.
 `CLAWGOD_STARTUP_TIMEOUT_MS` can adjust that deadline. Output is recorded in
 `~/.clawgod/startup-check.log` and `~/.clawgod/probe-tools.log`; failed probes
 abort installation. Printing a version without exiting is still a failure.
 A standalone `--version` or `-v` loads the patched bundle and runtime helpers
-without initializing the provider,
-migrating settings, or starting the background release check.
+without initializing the provider, applying lean settings, or starting the
+background release check.
 
-`src/windows/launchers.test.ps1` runs the installer's launcher section on real
-Windows files. It covers native executable isolation, repeated installs,
-compiled/source launcher selection, argument passing, and legacy artifact cleanup.
-Run the JavaScript scripts with Bun and the Windows scripts with PowerShell 5.1.
+`src/tests/installer-lifecycle.test.mjs` runs the installer against fixture
+downloads on each platform. It covers version selection, repeated installs,
+rollback after a failed download, extraction, post-processing, patching or
+probe, standalone uninstallation, and preservation of user configuration and
+session data.
 
 Each installation refreshes the private `~/.clawgod/claude.fallback` binary
 (`claude.fallback.exe` on Windows) from the selected Claude version. Launchers
-set `CLAUDE_CODE_EXECPATH`, and `cli.cjs` redirects `process.execPath` there for
-native subprocesses. The original `claude` installation remains separate.
-`launchers.test.ps1` and `src/tests/native-refresh.test.mjs` cover this isolation
-on Windows and Unix, including protection against writing through a symlink.
+set `CLAUDE_CODE_EXECPATH`, and `cli.mjs` redirects `process.execPath` there for
+native subprocesses. The original `claude` installation remains separate; the
+lifecycle suite checks that an existing `claude` launcher is left untouched.
 
 ## Layout
 
@@ -210,32 +210,25 @@ processing and request reinstallation. Rerun the installer for the selected
 Claude version to refresh the extracted source and snapshot. Patched source is
 written only after required hooks and syntax checks pass.
 
-`bun src/tests/source-backup.test.mjs` covers repeated patching, graph and
-legacy backups, version/file-set validation, revert, and failure without source
-writes, plus Unix extraction/patch rollback and failure propagation. Windows
-rollback is covered by `src/windows/source-recovery.test.ps1`. The source-backup
-fixture compares summaries across repeated runs. The real installation jobs
-check each installation log against the coverage baseline.
+`bun src/tests/source-backup.test.mjs` covers repeated patching, clean-source
+snapshots, version/file-set validation, revert, and failure without source
+writes. The real installation jobs check each installation log against the
+coverage baseline.
 
-- `install-files.cjs` lists embedded sources and generates the rollback and
-  uninstall lists for each platform. Both lists include the installed runtime
-  payloads. User configuration and the cached uninstaller are retained on uninstall.
+- `shared/runtime-files.mjs` lists the runtime payloads, obsolete files,
+  generated files and runtime directories. `shared/install-runtime.mjs` derives
+  the rollback and uninstall lists from these lists. User configuration is
+  retained on uninstall.
 - `tests/` contains the JavaScript suites and their fixtures.
 - `shared/` contains cross-platform payloads and the vendored Acorn parser.
-  `cli.cjs` is the launcher bootstrap for Unix and Windows.
-  `feature-gates.cjs` carries a `const CLAWGOD_FEATURES_META = {};`
-  marker that `build.js` replaces with `featuresMeta()` from
-  `shared/patch-registry.mjs`. Each feature there declares a category and a
-  review risk level. These labels describe the feature's impact on the interface,
-  data handling, autonomous execution, or upstream policy.
-  `bun-ant-shim.cjs` re-implements the `Bun.ant.CellSegmenter` API that Claude
+  `cli.mjs` is the launcher bootstrap for Unix and Windows.
+  `bun-ant-shim.mjs` re-implements the `Bun.ant.CellSegmenter` API that Claude
   Code 2.1.271+ renders through, since stock Bun has no `Bun.ant` namespace;
-  `cli.cjs` loads it before `cli.original.cjs`.
-- `windows/` contains genuinely platform-specific payloads (the PowerShell
-  build applies `escapeNonAscii` per file in build.js).
-- `templates/` contains the platform-specific install and uninstall templates.
-  The build expands the payload and file-list placeholders. The generated
-  uninstallers carry their own cleanup lists and run offline.
+  `cli.mjs` loads it before `cli.original.cjs`.
+- `templates/` contains the platform-specific install and uninstall scripts.
+  `build.js` copies them to the repository root, replacing the release tag for
+  release builds. The uninstallers run `install-runtime.mjs --uninstall` from
+  the installed runtime, or fetch the installer when no runtime is present.
 
 The main responsibilities within `shared/` are:
 
@@ -244,10 +237,9 @@ The main responsibilities within `shared/` are:
 | `patch.mjs` / `patch-rules.mjs` | Patch orchestration and clean snapshots / patch definitions |
 | `ast-patches.mjs` / `ast-helpers.mjs` | Concrete AST matchers / parsing, traversal, contexts, and edits |
 | `pentest-scanners.mjs` / `pentest-prompts.mjs` | Runtime scanners and shared scanner utilities / prompt scanning, rewriting, and branding |
-| `runtime-helpers.cjs` / `prompt-runtime.cjs` | Runtime utilities and compatibility re-exports / prompt assembly, identity, summaries, and request handling |
+| `runtime-helpers.mjs` / `prompt-runtime.mjs` | Runtime utilities and the helper table exposed to patched code / prompt assembly, identity, summaries, and request handling |
 | `compile-runtime.mjs` | Compiled runtime preparation and source fallback |
 
 The main PowerShell templates and generated install/uninstall scripts are
 intentionally BOM-free and ASCII-only. This keeps Windows PowerShell 5.1 file
 execution and downloaded script execution independent of the active code page.
-`build.js` escapes Unicode in embedded JavaScript/JSON payloads as `\uXXXX`.

@@ -42,8 +42,16 @@ const declaredNames = node => !node ? [] : node.type === 'Identifier' ? [node.na
   : node.type === 'ArrayPattern' ? node.elements.flatMap(declaredNames)
   : node.type === 'ObjectPattern' ? node.properties.flatMap(property =>
     declaredNames(property.type === 'RestElement' ? property.argument : property.value)) : [];
+// The value written by an assignment-like node, or undefined for other node types.
+const assignmentTarget = node => node?.type === 'AssignmentExpression' ? node.left :
+  node?.type === 'UpdateExpression' ? node.argument :
+  node?.type === 'ForInStatement' || node?.type === 'ForOfStatement' ? node.left : undefined;
+// True when a node meets any protected or already edited [start, end) range.
+const overlaps = (node, ranges) => ranges.some(([start, end]) => node.start < end && node.end > start);
+const patchMarker = id => `/*clawgod:${id}*/`;
 
-export const AST_HELPERS = { literal, propertyName, member, boolean, staticText, firstPromptText, functionNode, declaredNames };
+export const AST_HELPERS = { literal, propertyName, member, boolean, staticText, firstPromptText, functionNode, declaredNames,
+  assignmentTarget, overlaps, patchMarker };
 
 const sourceCache = new Map();
 const scopeCache = new WeakMap();
@@ -56,6 +64,10 @@ export function releasePatchSource(code) {
   cachedSourceBytes -= code.length * 2;
   sourceCache.delete(code);
   if (record.tree) scopeCache.delete(record.tree);
+}
+
+export function releaseAllPatchSources() {
+  for (const code of [...sourceCache.keys()]) releasePatchSource(code);
 }
 
 function sourceRecord(code) {
@@ -90,14 +102,16 @@ export function hasPatchAnchors(code, anchors) {
   return includesAnchors(normalized, anchors);
 }
 
-// One lazy summary per scan; no source or AST is retained beyond its caller.
+// Decoded text facts share the tree's cache lifetime; alias resolution stays local.
 export function createPatchCandidateFilter(tree, code, readContext = () => createPatchContext(tree, code)) {
-  let text, constructed, resolvedText, unresolved = false;
+  let facts, resolvedText, unresolved = false;
   return (anchors, resolveAliases = false) => {
     if (hasPatchAnchors(code, anchors)) return true;
-    if (text === undefined) {
+    facts ??= sourceRecord(code).candidates;
+    if (facts?.tree !== tree) facts = undefined;
+    if (!facts) {
       const parts = new Set();
-      constructed = [];
+      const constructed = [];
       walk(tree, node => {
         if (node.type === 'Identifier') parts.add(node.name);
         if (node.type === 'Literal' && typeof node.value === 'string') parts.add(node.value);
@@ -109,13 +123,13 @@ export function createPatchCandidateFilter(tree, code, readContext = () => creat
           if (typeof quasi.value.cooked === 'string') parts.add(quasi.value.cooked);
         }
       });
-      text = [...parts].join('\n');
+      facts = sourceRecord(code).candidates = { tree, text: [...parts].join('\n'), constructed };
     }
-    if (includesAnchors(text, anchors)) return true;
-    if (!resolveAliases || !constructed.length) return false;
+    if (includesAnchors(facts.text, anchors)) return true;
+    if (!resolveAliases || !facts.constructed.length) return false;
     if (resolvedText === undefined) {
       const parts = [], context = readContext();
-      for (const node of constructed) {
+      for (const node of facts.constructed) {
         const value = context.text(node);
         if (value === undefined) unresolved = true;
         else parts.push(value);
@@ -123,6 +137,29 @@ export function createPatchCandidateFilter(tree, code, readContext = () => creat
       resolvedText = parts.join('\n');
     }
     return unresolved || includesAnchors(resolvedText, anchors);
+  };
+}
+
+// A function-local prefilter, discarded with its caller. Positive candidates
+// still run the original structural checks; alias resolution is not filtered here.
+export function createFunctionCandidateFilter(root) {
+  const texts = [];
+  return (anchors, own = false) => {
+    const index = own ? 1 : 0;
+    if (texts[index] === undefined) {
+      const parts = new Set();
+      walk(root, node => {
+        if (own && node !== root && functionNode(node)) return false;
+        if (node.type === 'Identifier' || node.type === 'PrivateIdentifier') parts.add(node.name);
+        const value = staticText(node);
+        if (value !== undefined) parts.add(value);
+        if (node.type === 'TemplateLiteral') for (const quasi of node.quasis) {
+          if (typeof quasi.value.cooked === 'string') parts.add(quasi.value.cooked);
+        }
+      });
+      texts[index] = [...parts].join('\n');
+    }
+    return includesAnchors(texts[index], anchors);
   };
 }
 
@@ -160,11 +197,54 @@ export function releasePatchContexts() {
   }
 }
 
+// acorn fills each node type's fields in one fixed order, so the keys that can
+// hold children are known per type and no other key needs enumerating. This
+// lists every node type acorn 8.18 produces without preserveParens; a type
+// missing here falls back to enumerating its keys. Regenerate it together with
+// acorn.mjs.
+const CHILD_KEYS = {
+  ArrayExpression: ['elements'], ArrayPattern: ['elements'], ArrowFunctionExpression: ['params', 'body'],
+  AssignmentExpression: ['left', 'right'], AssignmentPattern: ['left', 'right'], AwaitExpression: ['argument'],
+  BinaryExpression: ['left', 'right'], BlockStatement: ['body'], BreakStatement: ['label'],
+  CallExpression: ['callee', 'arguments'], CatchClause: ['param', 'body'], ChainExpression: ['expression'],
+  ClassBody: ['body'], ClassDeclaration: ['id', 'superClass', 'body'], ClassExpression: ['id', 'superClass', 'body'],
+  ConditionalExpression: ['test', 'consequent', 'alternate'], ContinueStatement: ['label'], DebuggerStatement: [],
+  DoWhileStatement: ['body', 'test'], EmptyStatement: [], ExportAllDeclaration: ['exported', 'source', 'attributes'],
+  ExportDefaultDeclaration: ['declaration'], ExportNamedDeclaration: ['declaration', 'specifiers', 'source', 'attributes'],
+  ExportSpecifier: ['local', 'exported'], ExpressionStatement: ['expression'], ForInStatement: ['left', 'right', 'body'],
+  ForOfStatement: ['left', 'right', 'body'], ForStatement: ['init', 'test', 'update', 'body'],
+  FunctionDeclaration: ['id', 'params', 'body'], FunctionExpression: ['id', 'params', 'body'], Identifier: [],
+  IfStatement: ['test', 'consequent', 'alternate'], ImportAttribute: ['key', 'value'],
+  ImportDeclaration: ['specifiers', 'source', 'attributes'], ImportDefaultSpecifier: ['local'],
+  ImportExpression: ['source', 'options'], ImportNamespaceSpecifier: ['local'], ImportSpecifier: ['imported', 'local'],
+  LabeledStatement: ['body', 'label'], Literal: [], LogicalExpression: ['left', 'right'], MemberExpression: ['object', 'property'],
+  MetaProperty: ['meta', 'property'], MethodDefinition: ['key', 'value'], NewExpression: ['callee', 'arguments'],
+  ObjectExpression: ['properties'], ObjectPattern: ['properties'], PrivateIdentifier: [], Program: ['body'],
+  Property: ['key', 'value'], PropertyDefinition: ['key', 'value'], RestElement: ['argument'], ReturnStatement: ['argument'],
+  SequenceExpression: ['expressions'], SpreadElement: ['argument'], StaticBlock: ['body'], Super: [],
+  SwitchCase: ['consequent', 'test'], SwitchStatement: ['discriminant', 'cases'], TaggedTemplateExpression: ['tag', 'quasi'],
+  TemplateElement: [], TemplateLiteral: ['expressions', 'quasis'], ThisExpression: [], ThrowStatement: ['argument'],
+  TryStatement: ['block', 'handler', 'finalizer'], UnaryExpression: ['argument'], UpdateExpression: ['argument'],
+  VariableDeclaration: ['declarations'], VariableDeclarator: ['id', 'init'], WhileStatement: ['test', 'body'],
+  WithStatement: ['object', 'body'], YieldExpression: ['argument'],
+};
+
 export function walk(root, visit) {
   const pending = [root, null];
   while (pending.length) {
     const parent = pending.pop(), node = pending.pop();
     if (visit(node, parent) === false) continue;
+    const keys = CHILD_KEYS[node.type];
+    if (keys) {
+      for (let i = 0; i < keys.length; i++) {
+        const value = node[keys[i]];
+        if (value?.type) pending.push(value, node);
+        else if (Array.isArray(value)) {
+          for (let j = 0; j < value.length; j++) if (value[j]?.type) pending.push(value[j], node);
+        }
+      }
+      continue;
+    }
     for (const key in node) {
       if (!Object.hasOwn(node, key)) continue;
       const value = node[key];
@@ -288,7 +368,9 @@ function patchScope(tree, loadImport) {
 }
 
 export function createPatchContext(tree, code, loadImport = noImports) {
-  const { lookup, exports, commonJS } = patchScope(tree, loadImport);
+  let scope;
+  const readScope = () => scope ??= patchScope(tree, loadImport);
+  const lookup = node => readScope().lookup(node);
   const context = {
     code,
     refers(node, name, budget = 32) {
@@ -301,6 +383,7 @@ export function createPatchContext(tree, code, loadImport = noImports) {
     },
     exported(name, seen, budget) {
       if (budget <= 0) return;
+      const { exports, commonJS } = readScope();
       const entry = exports.get(name);
       if (entry?.source) return loadImport(entry.source)?.exported(entry.imported, seen, budget - 1);
       if (entry) return context.resolve(entry.node, seen, budget - 1);

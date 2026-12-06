@@ -80,7 +80,7 @@ clawgod --uninstall
 
 If `clawgod` cannot start, on **macOS / Linux / WSL** run `bash "$HOME/.clawgod/uninstall.sh"`; in **Windows PowerShell** run `powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.clawgod\uninstall.ps1"`.
 
-Uninstallation removes the `clawgod` launcher, its runtime files, and `~/.clawgod/lean-settings.json`. It keeps the cached uninstaller and existing user configuration in `~/.clawgod`, including `provider.json`, `features.json`, `patches.json`, `assembly.json`, and `flags.json`. Official Claude settings in `~/.claude/settings.json` are preserved.
+Uninstallation removes the `clawgod` launcher, its runtime files including the cached uninstaller, and `~/.clawgod/lean-settings.json`. It keeps existing user configuration in `~/.clawgod`, including `provider.json`, `features.json`, `assembly.json`, and `flags.json`, together with session data in `~/.clawgod/state`. Official Claude settings in `~/.claude/settings.json` are preserved.
 
 ## Usage Limits and Security
 

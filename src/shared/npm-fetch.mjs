@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
-const [, , pkgSpec, outDir, verifiedVersion] = process.argv;
+const [, , pkgSpec, outDir] = process.argv;
 const last = pkgSpec.lastIndexOf('@');
 const pkg = last > 0 ? pkgSpec.slice(0, last) : pkgSpec;
 const ver = last > 0 ? pkgSpec.slice(last + 1) : 'latest';
@@ -44,14 +44,7 @@ async function downloadTarball(url) {
   }
 }
 
-// The Windows caller verifies its staged binary. Tags still need a registry lookup.
-const meta = verifiedVersion === ver && /^\d+\.\d+\.\d+$/.test(ver)
-  ? { version: ver }
-  : await (await get(`https://registry.npmjs.org/${pkg}/${ver}`, AbortSignal.timeout(30_000))).json();
-if (verifiedVersion && verifiedVersion === meta.version) {
-  console.log(`REUSE=${verifiedVersion}`);
-  process.exit(0);
-}
+const meta = await (await get(`https://registry.npmjs.org/${pkg}/${ver}`, AbortSignal.timeout(30_000))).json();
 console.log(`Resolved ${pkg}@${meta.version}`);
 const tgz = await downloadTarball(meta.dist.tarball);
 console.log(`Downloaded ${(tgz.byteLength / 1048576).toFixed(1)} MiB`);

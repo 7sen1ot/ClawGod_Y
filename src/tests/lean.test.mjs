@@ -5,7 +5,6 @@ import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
-import { runInNewContext } from 'node:vm';
 
 test('lean.test', async () => {
 
@@ -15,19 +14,13 @@ const wrapper = read('../shared/cli.mjs');
 const home = fs.mkdtempSync(join(tmpdir(), 'clawgod-lean-test-'));
 const bundleDir = join(home, 'installation');
 const dir = join(home, '.clawgod');
-const settings = join(home, '.claude', 'settings.json');
 const leanSettings = join(dir, 'lean-settings.json');
 const trafficKey = 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC';
-const originalSettings = { theme: 'dark', disableWorkflows: true,
-  permissions: { allow: ['Read'], deny: ['Bash(custom)', 'CronCreate', 'ScheduleWakeup'] } };
-const loadSettings = () => JSON.parse(fs.readFileSync(settings, 'utf8'));
 const loadLean = () => JSON.parse(fs.readFileSync(leanSettings, 'utf8'));
-const saveSettings = s => fs.writeFileSync(settings, JSON.stringify(s));
 
 function reset() {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir);
-  saveSettings(originalSettings);
 }
 
 function launch(args = [], env = {}, expectLoaded = args.length === 0) {
@@ -55,7 +48,7 @@ function launch(args = [], env = {}, expectLoaded = args.length === 0) {
   return proc;
 }
 
-const { leanApply, DENY, FLAGS, SETTINGS, LEGACY_SHARED_DENY } = require('../shared/lean-mode.mjs');
+const { leanApply, DENY, FLAGS, SETTINGS } = require('../shared/lean-mode.mjs');
 
 function checkStrict(s) {
   for (const k of FLAGS) assert.equal(s[k], true, k);
@@ -64,42 +57,27 @@ function checkStrict(s) {
 }
 
 try {
-  fs.mkdirSync(join(home, '.claude'));
   fs.mkdirSync(bundleDir);
   fs.writeFileSync(join(bundleDir, 'system-prompt.md'), 'Fixture prompt.\n');
 
   assert.ok(!DENY.includes('ScheduleWakeup') && !DENY.includes('ReportFindings'));
-  assert.ok(DENY.includes('EnterPlanMode') && LEGACY_SHARED_DENY.includes('ScheduleWakeup'));
-
-  reset();
-  leanApply(leanSettings, settings);
-  checkStrict(loadLean());
-  let s = loadSettings();
-  assert.equal(s.theme, 'dark');
-  assert.deepEqual(s.permissions.allow, ['Read']);
-  assert.ok(s.permissions.deny.includes('Bash(custom)'));
-  assert.ok(!s.permissions.deny.includes('CronCreate'), 'legacy managed deny removed from shared settings');
-  assert.ok(!s.permissions.deny.includes('ScheduleWakeup'), 'legacy multi-agent deny removed from shared settings');
-  assert.ok(!('disableWorkflows' in s), 'legacy managed flag removed from shared settings');
-  const onceLean = fs.readFileSync(leanSettings, 'utf8');
-  const onceShared = fs.readFileSync(settings, 'utf8');
-  leanApply(leanSettings, settings);
-  assert.equal(fs.readFileSync(leanSettings, 'utf8'), onceLean, 'lean file idempotent');
-  assert.equal(fs.readFileSync(settings, 'utf8'), onceShared, 'shared file untouched on re-apply');
-
-  reset();
-  fs.writeFileSync(leanSettings, JSON.stringify({ disableWorkflows: false,
-    permissions: { allow: ['Read'], deny: ['CronCreate'] } }));
-  leanApply(leanSettings, settings);
-  s = loadLean();
-  assert.equal(s.disableWorkflows, false, 'user value preserved');
-  assert.equal(s.disableRemoteControl, true, 'missing managed flag added');
-  console.log('[lean.test] single strictest level: clawgod-scoped, fill-only, idempotent ok');
+  assert.ok(DENY.includes('EnterPlanMode'));
 
   reset();
   leanApply(leanSettings);
   checkStrict(loadLean());
-  assert.deepEqual(loadSettings(), originalSettings, 'installer settings remain scoped');
+  const onceLean = fs.readFileSync(leanSettings, 'utf8');
+  leanApply(leanSettings);
+  assert.equal(fs.readFileSync(leanSettings, 'utf8'), onceLean, 'lean file idempotent');
+
+  reset();
+  fs.writeFileSync(leanSettings, JSON.stringify({ disableWorkflows: false,
+    permissions: { allow: ['Read'], deny: ['CronCreate'] } }));
+  leanApply(leanSettings);
+  const s = loadLean();
+  assert.equal(s.disableWorkflows, false, 'user value preserved');
+  assert.equal(s.disableRemoteControl, true, 'missing managed flag added');
+  console.log('[lean.test] single strictest level: clawgod-scoped, fill-only, idempotent ok');
 
   for (const baseURL of ['https://api.anthropic.com', 'https://example.invalid']) {
     reset();

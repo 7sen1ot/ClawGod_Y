@@ -80,7 +80,7 @@ clawgod --uninstall
 
 如果 `clawgod` 无法启动，**macOS / Linux / WSL** 可运行 `bash "$HOME/.clawgod/uninstall.sh"`；**Windows PowerShell** 可运行 `powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.clawgod\uninstall.ps1"`。
 
-卸载会移除 `clawgod` 启动器、运行时文件和 `~/.clawgod/lean-settings.json`。`~/.clawgod` 下缓存的卸载脚本及已有的 `provider.json`、`features.json`、`patches.json`、`assembly.json`、`flags.json` 都会保留。官方 Claude 的 `~/.claude/settings.json` 也会保留。
+卸载会移除 `clawgod` 启动器、运行时文件（含 `~/.clawgod` 下缓存的卸载脚本）和 `~/.clawgod/lean-settings.json`。已有的 `provider.json`、`features.json`、`assembly.json`、`flags.json` 以及 `~/.clawgod/state` 下的会话数据都会保留。官方 Claude 的 `~/.claude/settings.json` 也会保留。
 
 ## 安全范围
 

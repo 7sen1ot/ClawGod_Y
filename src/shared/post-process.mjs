@@ -11,9 +11,12 @@ const pathMapFile = `${here}/pathmap.json`;
 
 let code = stripPragma(readFileSync(src, 'utf8'));
 
-let graphFileCount;
-
 function stripPragma(c) { return c.replace(/^(?:\/\/[^\n]*\n)+/, ''); }
+
+// `import` then `.` with only whitespace or comments between: what the tokenizer
+// below detects. Plain text can only over-report (strings, identifiers that end
+// in "import"), never miss, so files without it skip tokenizing.
+const importMember = /import\s*(?:(?:\/\*[\s\S]*?\*\/|\/\/[^\n\r\u2028\u2029]*)\s*)*\./;
 
 function fixFileURLs(c) {
   return c.replace(
@@ -24,6 +27,7 @@ function fixFileURLs(c) {
 
 function fixAssetRequires(c, assets) {
   if (!c.includes('import') || !c.includes('require') && !/\\(?:u(?:[\da-f]{4}|\{)|x[\da-f]{2})/i.test(c)) return c;
+  if (!importMember.test(c)) return c;
   // Token values cover comments, whitespace, escaped names and bracket access.
   // Complex accesses still use the AST path; plain module requires need no rewrite.
   let candidate = false;
@@ -80,57 +84,46 @@ function fixAssetRequires(c, assets) {
   return applyAstEdits(c, edits.map(({ start, end, moduleRequire }) => ({ start, end, replacement: moduleRequire ? 'require' : loader })));
 }
 
-if (existsSync(pathMapFile)) {
-  const pathMap = JSON.parse(readFileSync(pathMapFile, 'utf8'));
-  const replaceTable = new Map();
-  const assets = new Map();
-  const graphFiles = new Set();
-  for (const [bunPath, entry] of Object.entries(pathMap)) {
-    if (!entry || typeof entry.path !== 'string' || typeof entry.loader !== 'string') {
-      throw new Error('Embedded loader metadata is missing. Rerun the current installer to re-extract this Claude version.');
-    }
-    const { path, loader } = entry;
-    const target = join(here, path);
-    replaceTable.set(bunPath, target);
-    if (loader === 'text' || loader === 'file') {
-      const canonical = realpathSync.native(target);
-      assets.set(process.platform === 'win32' ? canonical.toLowerCase() : canonical, loader);
-    }
-    if (['js', 'jsx', 'ts', 'tsx'].includes(loader) && path.startsWith('bunfs/')) {
-      graphFiles.add(target);
-    }
+if (!existsSync(pathMapFile)) {
+  throw new Error('Embedded loader metadata is missing. Rerun the current installer to re-extract this Claude version.');
+}
+const pathMap = JSON.parse(readFileSync(pathMapFile, 'utf8'));
+const replaceTable = new Map();
+const assets = new Map();
+const graphFiles = new Set();
+for (const [bunPath, entry] of Object.entries(pathMap)) {
+  if (!entry || typeof entry.path !== 'string' || typeof entry.loader !== 'string') {
+    throw new Error('Embedded loader metadata is missing. Rerun the current installer to re-extract this Claude version.');
   }
-
-  function rewriteGraph(text) {
-    text = text.replace(/["'`](?:\/\$bunfs\/root|[A-Za-z]:\/~BUN\/root)\/[^"'`]+["'`]/g, (m) => {
-      const body = m.slice(1, -1);
-      const target = replaceTable.get(body) || replaceTable.get(body.replaceAll('\\','/'));
-      return target ? JSON.stringify(target) : m;
-    });
-    return fixAssetRequires(fixFileURLs(text), assets);
+  const { path, loader } = entry;
+  const target = join(here, path);
+  replaceTable.set(bunPath, target);
+  if (loader === 'text' || loader === 'file') {
+    const canonical = realpathSync.native(target);
+    assets.set(process.platform === 'win32' ? canonical.toLowerCase() : canonical, loader);
   }
-
-  code = rewriteGraph(code);
-
-  for (const fp of graphFiles) {
-    const original = readFileSync(fp, 'utf8');
-    const rewritten = rewriteGraph(stripPragma(original));
-    if (rewritten !== original) writeFileSync(fp, rewritten);
+  if (['js', 'jsx', 'ts', 'tsx'].includes(loader) && path.startsWith('bunfs/')) {
+    graphFiles.add(target);
   }
-  graphFileCount = graphFiles.size;
-} else {
-  code = code.replace(
-    /require\(['"](\/\$bunfs\/root\/([\w-]+)\.node)['"]\)/g,
-    (m, _full, name) =>
-      `require(require('path').join(__dirname,'vendor',${JSON.stringify(name)},\`\${process.arch==='arm64'?'arm64':'x64'}-\${process.platform==='darwin'?'darwin':process.platform==='linux'?'linux':'win32'}\`,${JSON.stringify(name + '.node')}))`,
-  );
+}
 
-  code = fixFileURLs(code);
+function rewriteGraph(text) {
+  text = text.replace(/["'`](?:\/\$bunfs\/root|[A-Za-z]:\/~BUN\/root)\/[^"'`]+["'`]/g, (m) => {
+    const body = m.slice(1, -1);
+    const target = replaceTable.get(body) || replaceTable.get(body.replaceAll('\\','/'));
+    return target ? JSON.stringify(target) : m;
+  });
+  return fixAssetRequires(fixFileURLs(text), assets);
+}
 
-  code = code.replace(/\}\)\s*$/, '})(exports, require, module, __filename, __dirname)');
+code = rewriteGraph(code);
+
+for (const fp of graphFiles) {
+  const original = readFileSync(fp, 'utf8');
+  const rewritten = rewriteGraph(stripPragma(original));
+  if (rewritten !== original) writeFileSync(fp, rewritten);
 }
 
 writeFileSync(dst, code);
 unlinkSync(src);
-console.log(`cli.original.cjs: ${code.length} bytes` +
-  (graphFileCount === undefined ? '' : ` (chunked, processed ${graphFileCount} graph files)`));
+console.log(`cli.original.cjs: ${code.length} bytes (chunked, processed ${graphFiles.size} graph files)`);

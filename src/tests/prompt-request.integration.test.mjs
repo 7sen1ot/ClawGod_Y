@@ -3,7 +3,7 @@ import { test } from 'bun:test';
 import { runInNewContext } from 'node:vm';
 import { applyAstEdits } from '../shared/ast-helpers.mjs';
 import { scanPentestPatches } from '../shared/pentest-patches.mjs';
-import * as helpers from '../shared/runtime-helpers.mjs';
+import { runtimeHelpers as helpers } from '../shared/runtime-helpers.mjs';
 import { startProxy } from '../shared/openai-proxy.mjs';
 
 test('system instructions survive HTTP transport, tools, streaming and snapshot rebuild', async () => {

@@ -1,5 +1,6 @@
 import { test } from 'bun:test';
-import { classifierTimeoutFloor as floor, selectApplicationPrompt, filterDefaultPromptSections } from '../shared/runtime-helpers.mjs';
+import { classifierTimeoutFloor as floor } from '../shared/runtime-helpers.mjs';
+import { rewritePromptAssembly, filterDefaultPromptSections } from '../shared/prompt-runtime.mjs';
 import assert from 'node:assert/strict';
 import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,15 +10,9 @@ import { runInNewContext } from 'node:vm';
 import { createServer, request } from 'node:http';
 import { scanPentestPatches } from '../shared/pentest-patches.mjs';
 import { applyAstEdits } from '../shared/ast-helpers.mjs';
-import { requiredRuntime } from './required-runtime.fixture.mjs';
+import { patchFiles, requiredRuntime } from './required-runtime.fixture.mjs';
 
 test('patch.test', async () => {
-
-
-const patchFiles = [
-  'patch.mjs', 'patch-rules.mjs', 'patch-registry.mjs', 'ast-patches.mjs', 'ast-helpers.mjs', 'acorn.mjs', 'pentest-patches.mjs',
-  'pentest-scanners.mjs', 'pentest-prompts.mjs', 'pentest-trimming.mjs', 'pentest-policy-text.mjs', 'pentest-pruner.mjs', 'runtime-helpers.mjs', 'prompt-runtime.mjs',
-];
 
 {
   const tool = name => `defineTool({name:"${name}",searchHint:"fixture",get inputSchema(){return{}},create(){return{}}})`;
@@ -100,117 +95,102 @@ try {
     ['commands.js', 'mixed.js', 'auto-mode.js'].map(name =>
       [`/$bunfs/root/${name}`, { path: `bunfs/${name}`, loader: 'js' }]),
   )));
-  for (const graph of [false, true]) {
-    if (graph) mkdirSync(join(testDir, 'bunfs'));
-    for (const fixture of ultraplanFixtures) {
-      const source = requiredRuntime + `var command={type:"local-jsx",name:"ultraplan",${fixture.description},argumentHint:"<prompt>",${fixture.metadata || ''}isEnabled:()=>${fixture.original},policyGate:policy,load:()=>load()};var neighbor={name:"other",argumentHint:"<prompt>",isEnabled:()=>!1};`;
-      const target = join(testDir, graph ? 'bunfs/commands.js' : 'cli.original.cjs');
-      if (graph) writeFileSync(join(testDir, 'cli.original.cjs'), '// entry');
-      writeFileSync(target, source);
-      const output = execFileSync(process.execPath, [join(testDir, 'patch.mjs')], { encoding: 'utf8' });
-      assert.match(output, /Ultraplan enable \(1 replacement in 1 file\)/, fixture.label);
-      const patched = readFileSync(target, 'utf8');
-      const enabled = `isEnabled:()=>${fixture.original}`;
-      assert.equal(patched, source.replace(enabled, 'isEnabled:()=>(/*clawgod:ultraplan*/!0)'));
-      for (const upstream of [false, true]) {
-        let calls = 0;
-        const context = {
-          $flag: () => { calls++; return upstream; },
-          estimate: () => 'a few minutes', policy: () => false, load: () => 'loaded',
-        };
-        const result = runInNewContext(`${patched};[command.isEnabled(),neighbor.isEnabled(),command.description,command.policyGate(),command.load()]`, context);
-        assert.equal(result[0], true, fixture.label);
-        assert.equal(result[1], false);
-        assert.match(result[2], /^Draft a plan/);
-        assert.equal(result[3], false);
-        assert.equal(result[4], 'loaded');
-        assert.equal(calls, 0);
-      }
+  mkdirSync(join(testDir, 'bunfs'));
+  writeFileSync(join(testDir, 'cli.original.cjs'), '// entry');
+  const commands = join(testDir, 'bunfs/commands.js');
+  for (const fixture of ultraplanFixtures) {
+    const source = requiredRuntime + `var command={type:"local-jsx",name:"ultraplan",${fixture.description},argumentHint:"<prompt>",${fixture.metadata || ''}isEnabled:()=>${fixture.original},policyGate:policy,load:()=>load()};var neighbor={name:"other",argumentHint:"<prompt>",isEnabled:()=>!1};`;
+    writeFileSync(commands, source);
+    const output = execFileSync(process.execPath, [join(testDir, 'patch.mjs')], { encoding: 'utf8' });
+    assert.match(output, /Ultraplan enable \(1 replacement in 1 file\)/, fixture.label);
+    const patched = readFileSync(commands, 'utf8');
+    const enabled = `isEnabled:()=>${fixture.original}`;
+    assert.equal(patched, source.replace(enabled, 'isEnabled:()=>(/*clawgod:ultraplan*/!0)'));
+    for (const upstream of [false, true]) {
+      let calls = 0;
+      const context = {
+        $flag: () => { calls++; return upstream; },
+        estimate: () => 'a few minutes', policy: () => false, load: () => 'loaded',
+      };
+      const result = runInNewContext(`${patched};[command.isEnabled(),neighbor.isEnabled(),command.description,command.policyGate(),command.load()]`, context);
+      assert.equal(result[0], true, fixture.label);
+      assert.equal(result[1], false);
+      assert.match(result[2], /^Draft a plan/);
+      assert.equal(result[3], false);
+      assert.equal(result[4], 'loaded');
+      assert.equal(calls, 0);
     }
-    for (const body of [
-      'description:"Future gate",argumentHint:"<prompt>",newMetadata:!0,isEnabled:futureGate',
-      'description:"Cloud command stub"',
-    ]) {
-      const source = requiredRuntime + `var command={name:"ultraplan",${body}};var neighbor={name:"other",argumentHint:"<prompt>",isEnabled:()=>!1};`;
-      const target = join(testDir, graph ? 'bunfs/commands.js' : 'cli.original.cjs');
-      writeFileSync(target, source);
-      const result = spawnSync(process.execPath, [join(testDir, 'patch.mjs')], { encoding: 'utf8' });
-      assert.equal(result.status, 0, result.stderr);
-      if (body.includes('isEnabled:futureGate')) {
-        assert.match(result.stderr, /Runtime fallback installed/);
-        assert.equal(readFileSync(target, 'utf8'), source.replace('isEnabled:futureGate',
-          'isEnabled:globalThis.__clawgodHelpers.enablePredicate(/*clawgod:ultraplan*/futureGate)'));
-      } else {
-        assert.match(result.stdout, /Ultraplan enable — AST matcher stale/);
-        assert.equal(readFileSync(target, 'utf8'), source);
-      }
+  }
+  for (const body of [
+    'description:"Future gate",argumentHint:"<prompt>",newMetadata:!0,isEnabled:futureGate',
+    'description:"Cloud command stub"',
+  ]) {
+    const source = requiredRuntime + `var command={name:"ultraplan",${body}};var neighbor={name:"other",argumentHint:"<prompt>",isEnabled:()=>!1};`;
+    writeFileSync(commands, source);
+    const result = spawnSync(process.execPath, [join(testDir, 'patch.mjs')], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    if (body.includes('isEnabled:futureGate')) {
+      assert.match(result.stderr, /Runtime fallback installed/);
+      assert.equal(readFileSync(commands, 'utf8'), source.replace('isEnabled:futureGate',
+        'isEnabled:globalThis.__clawgodHelpers.enablePredicate(/*clawgod:ultraplan*/futureGate)'));
+    } else {
+      assert.match(result.stdout, /Ultraplan enable — AST matcher stale/);
+      assert.equal(readFileSync(commands, 'utf8'), source);
     }
-    const minimal = requiredRuntime + 'function userType(){return "external"}';
-    const target = join(testDir, graph ? 'bunfs/commands.js' : 'cli.original.cjs');
-    writeFileSync(target, minimal);
-    const missing = spawnSync(process.execPath, [join(testDir, 'patch.mjs')], { encoding: 'utf8' });
-    assert.equal(missing.status, 0, `${graph ? 'graph' : 'legacy'}: unmatched best-effort features do not abort the install`);
-    assert.match(missing.stdout, /0 failed/);
-    assert.doesNotMatch(missing.stdout, /not present in this version/);
-    assert.match(missing.stdout, /cannot verify|application cannot be verified/);
-    assert.match(missing.stdout, /unverified or partial coverage/);
-    const drifted = requiredRuntime + 'async function decide(a,b,c,d,e,f){return a.checkPermissions("tengu_mcp_server_policy_bypass_exempt")}';
-    writeFileSync(target, drifted);
-    const strict = spawnSync(process.execPath, [join(testDir, 'patch.mjs')], { encoding: 'utf8' });
-    assert.equal(strict.status, 0, strict.stderr);
-    assert.match(strict.stdout, /skipped, upstream behavior kept/);
-    assert.equal(readFileSync(target, 'utf8'), drifted, 'unmatched patch leaves its source untouched');
   }
+  writeFileSync(commands, requiredRuntime + 'function userType(){return "external"}');
+  const missing = spawnSync(process.execPath, [join(testDir, 'patch.mjs')], { encoding: 'utf8' });
+  assert.equal(missing.status, 0, 'unmatched best-effort features do not abort the install');
+  assert.match(missing.stdout, /0 failed/);
+  assert.doesNotMatch(missing.stdout, /not present in this version/);
+  assert.match(missing.stdout, /cannot verify|application cannot be verified/);
+  assert.match(missing.stdout, /unverified or partial coverage/);
+  const drifted = requiredRuntime + 'async function decide(a,b,c,d,e,f){return a.checkPermissions("tengu_mcp_server_policy_bypass_exempt")}';
+  writeFileSync(commands, drifted);
+  const strict = spawnSync(process.execPath, [join(testDir, 'patch.mjs')], { encoding: 'utf8' });
+  assert.equal(strict.status, 0, strict.stderr);
+  assert.match(strict.stdout, /skipped, upstream behavior kept/);
+  assert.equal(readFileSync(commands, 'utf8'), drifted, 'unmatched patch leaves its source untouched');
 
-  for (const graph of [false, true]) {
-    rmSync(join(testDir, 'bunfs'), { recursive: true, force: true });
-    if (graph) mkdirSync(join(testDir, 'bunfs'));
-    const target = join(testDir, graph ? 'bunfs/mixed.js' : 'cli.original.cjs');
-    if (graph) writeFileSync(join(testDir, 'cli.original.cjs'), '// entry');
-    const source = requiredRuntime +
-      'var command={name:"ultraplan",description:"Cloud command stub"};' +
-      'function isThirdParty(){return provider!=="firstParty"&&!isAws(provider)}' +
-      'function isAws(value){return value==="anthropicAws"}' +
-      'function supports(model){if(isThirdParty()&&(model==="claude-opus-4-6"||model==="claude-sonnet-4-6"||model.includes("haiku")))return!1;return!0}';
-    const layout = graph ? 'graph' : 'legacy';
+  rmSync(join(testDir, 'bunfs'), { recursive: true, force: true });
+  mkdirSync(join(testDir, 'bunfs'));
+  const mixed = join(testDir, 'bunfs/mixed.js');
+  const mixedSource = requiredRuntime +
+    'var command={name:"ultraplan",description:"Cloud command stub"};' +
+    'function isThirdParty(){return provider!=="firstParty"&&!isAws(provider)}' +
+    'function isAws(value){return value==="anthropicAws"}' +
+    'function supports(model){if(isThirdParty()&&(model==="claude-opus-4-6"||model==="claude-sonnet-4-6"||model.includes("haiku")))return!1;return!0}';
 
-    writeFileSync(target, source);
-    const strict = spawnSync(process.execPath, [join(testDir, 'patch.mjs')], { encoding: 'utf8' });
-    assert.equal(strict.status, 0, strict.stderr);
-    assert.match(strict.stdout, /Ultraplan enable — AST matcher stale/);
-    assert.match(strict.stdout, /skipped, upstream behavior kept/);
-    const patched = readFileSync(target, 'utf8');
-    assert.match(patched, /name:"ultraplan",description:"Cloud command stub"/, `${layout}: stale patch kept upstream behavior`);
-    assert.match(patched, /function supports\(model\)\{return!0\}/, `${layout}: remaining patches still applied`);
-  }
+  writeFileSync(mixed, mixedSource);
+  const stale = spawnSync(process.execPath, [join(testDir, 'patch.mjs')], { encoding: 'utf8' });
+  assert.equal(stale.status, 0, stale.stderr);
+  assert.match(stale.stdout, /Ultraplan enable — AST matcher stale/);
+  assert.match(stale.stdout, /skipped, upstream behavior kept/);
+  const mixedPatched = readFileSync(mixed, 'utf8');
+  assert.match(mixedPatched, /name:"ultraplan",description:"Cloud command stub"/, 'stale patch kept upstream behavior');
+  assert.match(mixedPatched, /function supports\(model\)\{return!0\}/, 'remaining patches still applied');
 
-  for (const graph of [false, true]) {
-    rmSync(join(testDir, 'bunfs'), { recursive: true, force: true });
-    if (graph) mkdirSync(join(testDir, 'bunfs'));
-    for (const [label, condition] of [
-      ['inline provider', 'provider!=="firstParty"&&!isAws(provider)&&(model==="claude-opus-4-6"||model==="claude-sonnet-4-6"||model.includes("haiku"))'],
-      ['provider helper', 'isThirdParty()&&(model==="claude-opus-4-6"||model==="claude-sonnet-4-6"||model.includes("haiku"))'],
-      ['provider helper with haiku exemption (v2.1.293+)', 'isThirdParty()&&(model==="claude-opus-4-6"||model==="claude-sonnet-4-6"||model.includes("haiku")&&model!=="claude-haiku-5-5")'],
-      ['provider helper with future exclusions', 'isThirdParty()&&(model==="claude-opus-4-6"||model==="claude-sonnet-4-6"||model.includes("haiku")&&model!=="claude-haiku-5-5"&&!isExcluded(model))'],
-    ]) {
-      const source = requiredRuntime + `function isThirdParty(){return provider!=="firstParty"&&!isAws(provider)}function isAws(value){return value==="anthropicAws"}function supports(model){if(${condition})return!1;return!0}`;
-      const target = join(testDir, graph ? 'bunfs/auto-mode.js' : 'cli.original.cjs');
-      if (graph) writeFileSync(join(testDir, 'cli.original.cjs'), '// entry');
-      writeFileSync(target, source);
-      const output = execFileSync(process.execPath, [join(testDir, 'patch.mjs')], { encoding: 'utf8' });
-      assert.match(output, /Auto-mode unlock for third-party API \(inline gate\) \(1 replacement in 1 file\)/, label);
-      const patched = readFileSync(target, 'utf8');
-      for (const provider of ['firstParty', 'anthropicAws', 'proxy']) {
-        const result = runInNewContext(`${patched};supports("claude-sonnet-4-6")`, { provider });
-        assert.equal(result, true, `${label}: ${provider}`);
-      }
+  const autoMode = join(testDir, 'bunfs/auto-mode.js');
+  for (const [label, condition] of [
+    ['inline provider', 'provider!=="firstParty"&&!isAws(provider)&&(model==="claude-opus-4-6"||model==="claude-sonnet-4-6"||model.includes("haiku"))'],
+    ['provider helper', 'isThirdParty()&&(model==="claude-opus-4-6"||model==="claude-sonnet-4-6"||model.includes("haiku"))'],
+    ['provider helper with haiku exemption (v2.1.293+)', 'isThirdParty()&&(model==="claude-opus-4-6"||model==="claude-sonnet-4-6"||model.includes("haiku")&&model!=="claude-haiku-5-5")'],
+    ['provider helper with future exclusions', 'isThirdParty()&&(model==="claude-opus-4-6"||model==="claude-sonnet-4-6"||model.includes("haiku")&&model!=="claude-haiku-5-5"&&!isExcluded(model))'],
+  ]) {
+    const source = requiredRuntime + `function isThirdParty(){return provider!=="firstParty"&&!isAws(provider)}function isAws(value){return value==="anthropicAws"}function supports(model){if(${condition})return!1;return!0}`;
+    writeFileSync(autoMode, source);
+    const output = execFileSync(process.execPath, [join(testDir, 'patch.mjs')], { encoding: 'utf8' });
+    assert.match(output, /Auto-mode unlock for third-party API \(inline gate\) \(1 replacement in 1 file\)/, label);
+    const patched = readFileSync(autoMode, 'utf8');
+    for (const provider of ['firstParty', 'anthropicAws', 'proxy']) {
+      const result = runInNewContext(`${patched};supports("claude-sonnet-4-6")`, { provider });
+      assert.equal(result, true, `${label}: ${provider}`);
     }
   }
 } finally {
   rmSync(testDir, { recursive: true, force: true });
 }
-console.log('[patch.test] ultraplan bundle/graph compatibility ok');
-console.log('[patch.test] auto-mode provider gate compatibility ok');
+console.log('[patch.test] ultraplan and auto-mode gate compatibility ok');
 
 const promptDir = mkdtempSync(join(tmpdir(), 'clawgod-prompt-hook-test-'));
 try {
@@ -253,83 +233,78 @@ try {
   const run = (...args) => spawnSync(process.execPath, [join(promptDir, 'patch.mjs'), ...args], {
     encoding: 'utf8', timeout: 30000,
   });
-  for (const graph of [false, true]) {
-    if (graph) mkdirSync(join(promptDir, 'bunfs'));
-    const entry = join(promptDir, 'cli.original.cjs');
-    const target = graph ? join(promptDir, 'bunfs/assembly.js') : entry;
-    const fallback = graph ? join(promptDir, 'bunfs/legacy.js') : entry;
-    const paths = graph ? [entry, target, fallback] : [entry];
-    const readSources = () => Object.fromEntries(paths.map(path => [path, readFileSync(path, 'utf8')]));
-    for (const scenario of ['primary', 'fallback', 'missing', ...Object.keys(authority).map(id => `missing:${id}`)]) {
-      const requiredSource = Object.entries(authority).filter(([id]) => scenario !== `missing:${id}`)
-        .map(([, source]) => source).join('\n');
-      const primarySource = scenario === 'missing' ? 'function userType(){return"external"}' :
-        scenario === 'fallback' ? '' : central + '\n' + requiredSource;
-      const fallbackSource = scenario === 'missing' ? '' : legacy +
-        (scenario === 'fallback' ? '\n' + requiredSource : '');
-      if (graph) {
-        writeFileSync(entry, '');
-        writeFileSync(target, primarySource);
-        writeFileSync(fallback, fallbackSource);
-      } else writeFileSync(entry, primarySource + '\n' + fallbackSource);
-      const before = readSources();
-      const result = run();
-      const label = `${graph ? 'graph' : 'bundle'}: ${scenario}`;
-      assert.ok(Number.isInteger(result.status), result.error?.message || label);
-      if (scenario.startsWith('missing')) {
-        assert.notEqual(result.status, 0, label);
-        assert.match(result.stdout, /required runtime hook did not match/);
-        assert.deepEqual(readSources(), before,
-          `${label}: a required hook failure must not partially write other patches`);
-        continue;
-      }
-      assert.equal(result.status, 0, `${label}: ${result.stderr}`);
-      const patched = readSources();
-      let injections = 0;
-      const functions = runInNewContext(`${patched[target]}\n${graph ? patched[fallback] : ''}\n` +
-        '({combine:typeof combine==="function"?combine:undefined,legacy,select,defaults,sections,context})', {
-        split: value => value ? [value] : [],
-        __clawgodAssembly: { customPrompt: 'Fixture rules.', requireCustomPrompt: true },
-        __clawgodHelpers: { selectApplicationPrompt, filterDefaultPromptSections, rewritePromptAssembly: sections => {
-          injections++;
-          return ['Fixture injected.', ...sections];
-        } },
-      });
-      if (scenario === 'primary') {
-        assert.match(patched[fallback], /rewritePromptAssembly/, `${label}: legacy entry points must also be covered`);
-        assert.deepEqual(Array.from(functions.combine(['Header.'], 'Append.')), ['Fixture injected.', 'Header.', 'Append.']);
-        assert.deepEqual(Array.from(functions.legacy({ defaultSystemPrompt: ['Header.'] }).prompt), ['Fixture injected.', 'Header.']);
-      } else {
-        assert.deepEqual(Array.from(functions.legacy({ defaultSystemPrompt: ['Header.'] }).prompt), ['Fixture injected.', 'Header.']);
-        assert.match(result.stdout, /1 legacy-assembly/);
-      }
-      assert.equal(injections, scenario === 'primary' ? 2 : 1, `${label}: each assembly entry point injects once`);
-      const selected = functions.select('Custom override.', ['Tool protocol.']);
-      assert.match(selected[0], /\nFixture rules\.\n<!-- \/clawgod:custom-prompt -->$/);
-      assert.deepEqual(selected.slice(1), ['Tool protocol.']);
-      const kept = functions.defaults([
-        { id: 'intro', scope: 'shared', text: 'Host identity.' },
-        { id: 'tools', scope: 'shared', text: 'Tool protocol.' },
-        { id: 'runtime', scope: 'session', text: 'Runtime.' },
-      ], 'Excluded.');
-      assert.deepEqual(Array.from(kept, section => section.id), ['tools', 'runtime']);
-      assert.deepEqual(Array.from(functions.sections(true), section => section[0]), ['intro', 'doing_tasks', 'tools', 'tone']);
-      const context = functions.context({ customSystemPrompt: 'Custom override.', tools: [], mainLoopModel: 'fixture-model' });
-      assert.deepEqual(Array.from(context.defaultSystemPrompt), ['Runtime.']);
-      assert.equal(context.userContext.cwd, '/fixture');
-      assert.equal(context.systemContext.model, 'fixture-model');
-      const repeated = run();
-      assert.equal(repeated.status, 0, repeated.stderr);
-      assert.deepEqual(readSources(), patched, `${label}: repatching is idempotent`);
-      if (scenario === 'primary') {
-        assert.equal(run('--verify').status, 0, `${label}: verify accepts fully patched source`);
-        writeFileSync(target, patched[target] + '\nconst addedDescription="Restart Claude Code after setup.";');
-        const unpatched = readSources();
-        const verification = run('--verify');
-        assert.notEqual(verification.status, 0, `${label}: verify must reject newly introduced branding sites`);
-        assert.match(verification.stderr, /Unpatched application prompt sites: cli-branding/);
-        assert.deepEqual(readSources(), unpatched, 'verification must not modify sources');
-      }
+  const entry = join(promptDir, 'cli.original.cjs');
+  const target = join(promptDir, 'bunfs/assembly.js');
+  const fallback = join(promptDir, 'bunfs/legacy.js');
+  mkdirSync(join(promptDir, 'bunfs'));
+  const readSources = () => Object.fromEntries([entry, target, fallback].map(path => [path, readFileSync(path, 'utf8')]));
+  for (const scenario of ['primary', 'fallback', 'missing', ...Object.keys(authority).map(id => `missing:${id}`)]) {
+    const requiredSource = Object.entries(authority).filter(([id]) => scenario !== `missing:${id}`)
+      .map(([, source]) => source).join('\n');
+    const primarySource = scenario === 'missing' ? 'function userType(){return"external"}' :
+      scenario === 'fallback' ? '' : central + '\n' + requiredSource;
+    const fallbackSource = scenario === 'missing' ? '' : legacy +
+      (scenario === 'fallback' ? '\n' + requiredSource : '');
+    writeFileSync(entry, '');
+    writeFileSync(target, primarySource);
+    writeFileSync(fallback, fallbackSource);
+    const before = readSources();
+    const result = run();
+    const label = `graph: ${scenario}`;
+    assert.ok(Number.isInteger(result.status), result.error?.message || label);
+    if (scenario.startsWith('missing')) {
+      assert.notEqual(result.status, 0, label);
+      assert.match(result.stdout, /required runtime hook did not match/);
+      assert.deepEqual(readSources(), before,
+        `${label}: a required hook failure must not partially write other patches`);
+      continue;
+    }
+    assert.equal(result.status, 0, `${label}: ${result.stderr}`);
+    const patched = readSources();
+    let injections = 0;
+    const functions = runInNewContext(`${patched[target]}\n${patched[fallback]}\n` +
+      '({combine:typeof combine==="function"?combine:undefined,legacy,select,defaults,sections,context})', {
+      split: value => value ? [value] : [],
+      __clawgodAssembly: { customPrompt: 'Fixture rules.', requireCustomPrompt: true },
+      __clawgodHelpers: { selectApplicationPrompt: rewritePromptAssembly, filterDefaultPromptSections, rewritePromptAssembly: sections => {
+        injections++;
+        return ['Fixture injected.', ...sections];
+      } },
+    });
+    if (scenario === 'primary') {
+      assert.match(patched[fallback], /rewritePromptAssembly/, `${label}: legacy entry points must also be covered`);
+      assert.deepEqual(Array.from(functions.combine(['Header.'], 'Append.')), ['Fixture injected.', 'Header.', 'Append.']);
+      assert.deepEqual(Array.from(functions.legacy({ defaultSystemPrompt: ['Header.'] }).prompt), ['Fixture injected.', 'Header.']);
+    } else {
+      assert.deepEqual(Array.from(functions.legacy({ defaultSystemPrompt: ['Header.'] }).prompt), ['Fixture injected.', 'Header.']);
+      assert.match(result.stdout, /1 legacy-assembly/);
+    }
+    assert.equal(injections, scenario === 'primary' ? 2 : 1, `${label}: each assembly entry point injects once`);
+    const selected = functions.select('Custom override.', ['Tool protocol.']);
+    assert.match(selected[0], /\nFixture rules\.\n<!-- \/clawgod:custom-prompt -->$/);
+    assert.deepEqual(selected.slice(1), ['Tool protocol.']);
+    const kept = functions.defaults([
+      { id: 'intro', scope: 'shared', text: 'Host identity.' },
+      { id: 'tools', scope: 'shared', text: 'Tool protocol.' },
+      { id: 'runtime', scope: 'session', text: 'Runtime.' },
+    ], 'Excluded.');
+    assert.deepEqual(Array.from(kept, section => section.id), ['tools', 'runtime']);
+    assert.deepEqual(Array.from(functions.sections(true), section => section[0]), ['intro', 'doing_tasks', 'tools', 'tone']);
+    const context = functions.context({ customSystemPrompt: 'Custom override.', tools: [], mainLoopModel: 'fixture-model' });
+    assert.deepEqual(Array.from(context.defaultSystemPrompt), ['Runtime.']);
+    assert.equal(context.userContext.cwd, '/fixture');
+    assert.equal(context.systemContext.model, 'fixture-model');
+    const repeated = run();
+    assert.equal(repeated.status, 0, repeated.stderr);
+    assert.deepEqual(readSources(), patched, `${label}: repatching is idempotent`);
+    if (scenario === 'primary') {
+      assert.equal(run('--verify').status, 0, `${label}: verify accepts fully patched source`);
+      writeFileSync(target, patched[target] + '\nconst addedDescription="Restart Claude Code after setup.";');
+      const unpatched = readSources();
+      const verification = run('--verify');
+      assert.notEqual(verification.status, 0, `${label}: verify must reject newly introduced branding sites`);
+      assert.match(verification.stderr, /Unpatched application prompt sites: cli-branding/);
+      assert.deepEqual(readSources(), unpatched, 'verification must not modify sources');
     }
   }
 } finally {
@@ -359,54 +334,52 @@ try {
   writeFileSync(join(privacyDir, 'pathmap.json'), JSON.stringify({
     '/$bunfs/root/privacy.js': { path: 'bunfs/privacy.js', loader: 'js' },
   }));
+  mkdirSync(join(privacyDir, 'bunfs'));
+  writeFileSync(join(privacyDir, 'cli.original.cjs'), '// graph entry');
+  const target = join(privacyDir, 'bunfs/privacy.js');
   let lastPatched;
-  for (const graph of [false, true]) {
-    if (graph) mkdirSync(join(privacyDir, 'bunfs'));
-    const target = join(privacyDir, graph ? 'bunfs/privacy.js' : 'cli.original.cjs');
-    if (graph) writeFileSync(join(privacyDir, 'cli.original.cjs'), '// graph entry');
-    for (const [version, flag, check] of fixtures) {
-      const source = privacyFixture(version, flag, check);
-      writeFileSync(target, source);
-      const output = execFileSync(process.execPath, [join(privacyDir, 'patch.mjs')], { encoding: 'utf8' });
-      assert.match(output, /Block wiggly-dove Git\/environment collection \(1 replacement in 1 file\)/);
-      const patched = readFileSync(target, 'utf8');
-      assert.equal(patched, source.replace(`function ${check}(){`,
-        `function ${check}(){;/*clawgod:wiggly-dove*/if(!0)return !1;`));
-      execFileSync(process.execPath, [join(privacyDir, 'patch.mjs')]);
-      assert.equal(readFileSync(target, 'utf8'), patched, 'repatch without a snapshot is idempotent');
-      for (const firstParty of [false, true]) {
-        for (const upstreamFlag of [false, true]) {
-          for (const route of [false, true]) {
-            let reads = 0, evaluations = 0;
-            const result = await runInNewContext(`${patched};buildRequest()`, {
-              isFirstParty: () => firstParty,
-              feature: (key) => { assert.equal(key, 'tengu_wiggly_dove'); evaluations++; return upstreamFlag; },
-              routeAllowed: () => route,
-              readOrigin: () => { reads++; return 'git.example.test/team/private-repo'; },
-            });
-            assert.equal(reads, 0, 'blocked before collecting Git metadata');
-            assert.equal(evaluations, 0, 'does not consult the rollout when blocked');
-            assert.equal('x-claude-code-wiggly-dove' in result.headers, false);
-            assert.equal(result.headers['x-unrelated'], 'preserved');
-            assert.equal(JSON.stringify(result.body), '{"messages":[{"role":"user","content":"hello"}]}');
-          }
+  for (const [version, flag, check] of fixtures) {
+    const source = privacyFixture(version, flag, check);
+    writeFileSync(target, source);
+    const output = execFileSync(process.execPath, [join(privacyDir, 'patch.mjs')], { encoding: 'utf8' });
+    assert.match(output, /Block wiggly-dove Git\/environment collection \(1 replacement in 1 file\)/);
+    const patched = readFileSync(target, 'utf8');
+    assert.equal(patched, source.replace(`function ${check}(){`,
+      `function ${check}(){;/*clawgod:wiggly-dove*/if(!0)return !1;`));
+    execFileSync(process.execPath, [join(privacyDir, 'patch.mjs')]);
+    assert.equal(readFileSync(target, 'utf8'), patched, 'repatch without a snapshot is idempotent');
+    for (const firstParty of [false, true]) {
+      for (const upstreamFlag of [false, true]) {
+        for (const route of [false, true]) {
+          let reads = 0, evaluations = 0;
+          const result = await runInNewContext(`${patched};buildRequest()`, {
+            isFirstParty: () => firstParty,
+            feature: (key) => { assert.equal(key, 'tengu_wiggly_dove'); evaluations++; return upstreamFlag; },
+            routeAllowed: () => route,
+            readOrigin: () => { reads++; return 'git.example.test/team/private-repo'; },
+          });
+          assert.equal(reads, 0, 'blocked before collecting Git metadata');
+          assert.equal(evaluations, 0, 'does not consult the rollout when blocked');
+          assert.equal('x-claude-code-wiggly-dove' in result.headers, false);
+          assert.equal(result.headers['x-unrelated'], 'preserved');
+          assert.equal(JSON.stringify(result.body), '{"messages":[{"role":"user","content":"hello"}]}');
         }
       }
-      lastPatched = patched;
     }
-    writeFileSync(target, requiredRuntime + '// no wiggly-dove in this version');
-    execFileSync(process.execPath, [join(privacyDir, 'patch.mjs')]);
-    for (const declaration of ['var', 'let', 'const']) {
-      const stale = requiredRuntime + `function userType(){return"external"}${declaration} flag="tengu_wiggly_dove";function changed(){return feature(flag,unknownDefault)}`;
-      writeFileSync(target, stale);
-      const result = spawnSync(process.execPath, [join(privacyDir, 'patch.mjs')], { encoding: 'utf8' });
-      assert.equal(result.status, 0, result.stderr);
-      assert.match(result.stdout, /Block wiggly-dove Git\/environment collection — AST matcher stale/);
-      assert.match(result.stdout, /skipped, upstream behavior kept/);
-      const output = readFileSync(target, 'utf8');
-      assert.match(output, /return\s*"ant"/);
-      assert.ok(output.includes(stale.slice(stale.indexOf(declaration))), 'unmatched collector remains unchanged');
-    }
+    lastPatched = patched;
+  }
+  writeFileSync(target, requiredRuntime + '// no wiggly-dove in this version');
+  execFileSync(process.execPath, [join(privacyDir, 'patch.mjs')]);
+  for (const declaration of ['var', 'let', 'const']) {
+    const stale = requiredRuntime + `function userType(){return"external"}${declaration} flag="tengu_wiggly_dove";function changed(){return feature(flag,unknownDefault)}`;
+    writeFileSync(target, stale);
+    const result = spawnSync(process.execPath, [join(privacyDir, 'patch.mjs')], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Block wiggly-dove Git\/environment collection — AST matcher stale/);
+    assert.match(result.stdout, /skipped, upstream behavior kept/);
+    const output = readFileSync(target, 'utf8');
+    assert.match(output, /return\s*"ant"/);
+    assert.ok(output.includes(stale.slice(stale.indexOf(declaration))), 'unmatched collector remains unchanged');
   }
 
   const received = [];

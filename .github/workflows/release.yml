@@ -65,7 +65,6 @@ jobs:
       - name: Prepare and verify final release files
         run: |
           bun build.js --release "$GITHUB_REF_NAME"
-          bun .github/scripts/release-assets.mjs "$GITHUB_REF_NAME"
           bash -n install.sh
           bash -n uninstall.sh
 

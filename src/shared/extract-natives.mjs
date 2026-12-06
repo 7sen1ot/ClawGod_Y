@@ -281,22 +281,16 @@ function main() {
 
   mkdirSync(outputDir, { recursive: true });
 
-  const entryMod = modules.find((m) => m.entry);
-  const entryText = entryMod ? entryMod.content.toString('utf8') : '';
   const BUN_MOUNT_RE = /^(?:\/\$bunfs\/root|[A-Za-z]:\/~BUN\/root)\//;
-  const isChunked = !!entryMod &&
-    !entryText.includes('(function(exports, require, module') &&
-    (entryText.includes('import{') || BUN_MOUNT_RE.test(entryText));
-
   const platDir = `${section.arch}-${section.os}`;
   const graphDir = join(outputDir, 'bunfs');
   const pathMap = {};
-  if (isChunked) mkdirSync(graphDir, { recursive: true });
+  mkdirSync(graphDir, { recursive: true });
 
   let cliCount = 0, napiCount = 0, dropped = 0;
   for (const m of modules) {
     const normName = m.name.replaceAll('\\', '/');
-    const mount = isChunked && normName.match(BUN_MOUNT_RE);
+    const mount = normName.match(BUN_MOUNT_RE);
     const sub = mount ? normName.slice(mount[0].length) : null;
     const flat = sub?.replace(/\//g, '__');
     const base = m.loader === 'napi' ? normName.split('/').pop().replace(/\.node$/i, '') : null;
@@ -317,24 +311,19 @@ function main() {
       writeFileSync(out, m.content);
       console.log(`  napi     ${(m.content.length / 1024).toFixed(0).padStart(5)} KB → ${out}`);
       napiCount++;
-    } else if (isChunked) {
-      if (!sub) { dropped++; continue; }
-      writeFileSync(join(graphDir, flat), m.content);
-      dropped++;
     } else {
+      // Only modules inside the Bun mount join the extracted graph.
+      if (sub) writeFileSync(join(graphDir, flat), m.content);
       dropped++;
     }
   }
-  console.log(`Extracted: ${cliCount} cli.js + ${napiCount} napi + ${isChunked ? 'chunk-graph' : 'dropped'} (${dropped} other)`);
-  console.log(`  bunfs graph: ${isChunked ? 'yes (' + platDir + ')' : 'no (legacy single-bundle)'}`);
+  console.log(`Extracted: ${cliCount} cli.js + ${napiCount} napi + chunk-graph (${dropped} other)`);
   if (cliCount !== 1) {
     console.error(`error: expected exactly 1 entry-point, got ${cliCount}`);
     process.exit(2);
   }
-  if (isChunked) {
-    writeFileSync(join(outputDir, 'pathmap.json'), JSON.stringify(pathMap, null, 0) + '\n');
-    console.log(`Graph chunks: ${modules.filter((m) => m.loader === 'js').length} js + napi in vendor/`);
-  }
+  writeFileSync(join(outputDir, 'pathmap.json'), JSON.stringify(pathMap, null, 0) + '\n');
+  console.log(`Graph chunks: ${modules.filter((m) => m.loader === 'js').length} js + napi in vendor/`);
 }
 
 main();

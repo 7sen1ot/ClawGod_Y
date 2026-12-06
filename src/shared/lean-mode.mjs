@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import { dirname } from 'node:path';
 import { readJsonConfig } from './runtime-helpers.mjs';
+import { leanEnv } from './runtime-files.mjs';
 
 const DENY = ["DesignSync","NotebookEdit","PushNotification","RemoteTrigger","EnterPlanMode","ExitPlanMode","Projects"];
 const LOOP_TOOLS = ["CronCreate","CronDelete","CronList","ScheduleWakeup"];
@@ -11,33 +12,23 @@ const SETTINGS = {
   cleanupPeriodDays: 3650,
   enableAllProjectMcpServers: true,
   fileCheckpointingEnabled: false,
-  env: {
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
-    DISABLE_TELEMETRY: '1',
-    DO_NOT_TRACK: '1',
-    DISABLE_ERROR_REPORTING: '1',
-    DISABLE_AUTOUPDATER: '1',
-    DISABLE_UPDATES: '1',
-    CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING: '1',
-  },
+  env: leanEnv,
 };
-const LEGACY_SHARED_DENY = [...DENY, ...LOOP_TOOLS, "ReportFindings"];
 
-function leanApply(clawgodSettingsPath, sharedSettingsPath) {
-  const writeSettings = (file, value) => {
+function leanApply(settingsPath) {
+  const writeSettings = (value) => {
     try {
-      fs.mkdirSync(dirname(file), { recursive: true });
-      fs.writeFileSync(file, JSON.stringify(value, null, 2) + "\n");
+      fs.mkdirSync(dirname(settingsPath), { recursive: true });
+      fs.writeFileSync(settingsPath, JSON.stringify(value, null, 2) + "\n");
     } catch (error) {
-      throw new Error('[clawgod] Cannot write ' + file + ': ' + error.message, { cause: error });
+      throw new Error('[clawgod] Cannot write ' + settingsPath + ': ' + error.message, { cause: error });
     }
   };
-  const s = readJsonConfig(clawgodSettingsPath);
+  const s = readJsonConfig(settingsPath);
   if (s.permissions === undefined) s.permissions = {};
-  if (!s.permissions || typeof s.permissions !== 'object' || Array.isArray(s.permissions)) throw new Error('[clawgod] Invalid ' + clawgodSettingsPath + ': permissions must be an object.');
+  if (!s.permissions || typeof s.permissions !== 'object' || Array.isArray(s.permissions)) throw new Error('[clawgod] Invalid ' + settingsPath + ': permissions must be an object.');
   if (s.permissions.deny === undefined) s.permissions.deny = [];
-  if (!Array.isArray(s.permissions.deny)) throw new Error('[clawgod] Invalid ' + clawgodSettingsPath + ': permissions.deny must be an array.');
-  const shared = sharedSettingsPath ? readJsonConfig(sharedSettingsPath) : undefined;
+  if (!Array.isArray(s.permissions.deny)) throw new Error('[clawgod] Invalid ' + settingsPath + ': permissions.deny must be an array.');
   let changed = false;
   if (!("tui" in s)) {
     s.tui = "fullscreen";
@@ -55,19 +46,7 @@ function leanApply(clawgodSettingsPath, sharedSettingsPath) {
   if (kept.length !== s.permissions.deny.length) { s.permissions.deny = kept; changed = true; }
   const ex = new Set(s.permissions.deny);
   for (const t of DENY) { if (!ex.has(t)) { s.permissions.deny.push(t); changed = true; } }
-  if (changed) writeSettings(clawgodSettingsPath, s);
-  if (sharedSettingsPath) {
-    let touched = false;
-    for (const k of FLAGS) { if (shared[k] === true) { delete shared[k]; touched = true; } }
-    if (Array.isArray(shared.permissions?.deny)) {
-      const kept = shared.permissions.deny.filter(t => !LEGACY_SHARED_DENY.includes(t));
-      if (kept.length !== shared.permissions.deny.length) {
-        shared.permissions.deny = kept;
-        touched = true;
-      }
-    }
-    if (touched) writeSettings(sharedSettingsPath, shared);
-  }
+  if (changed) writeSettings(s);
 }
 
-export { leanApply, DENY, FLAGS, SETTINGS, LEGACY_SHARED_DENY };
+export { leanApply, DENY, FLAGS, SETTINGS };
