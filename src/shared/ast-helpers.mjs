@@ -42,11 +42,9 @@ const declaredNames = node => !node ? [] : node.type === 'Identifier' ? [node.na
   : node.type === 'ArrayPattern' ? node.elements.flatMap(declaredNames)
   : node.type === 'ObjectPattern' ? node.properties.flatMap(property =>
     declaredNames(property.type === 'RestElement' ? property.argument : property.value)) : [];
-// The value written by an assignment-like node, or undefined for other node types.
 const assignmentTarget = node => node?.type === 'AssignmentExpression' ? node.left :
   node?.type === 'UpdateExpression' ? node.argument :
   node?.type === 'ForInStatement' || node?.type === 'ForOfStatement' ? node.left : undefined;
-// True when a node meets any protected or already edited [start, end) range.
 const overlaps = (node, ranges) => ranges.some(([start, end]) => node.start < end && node.end > start);
 const patchMarker = id => `/*clawgod:${id}*/`;
 
@@ -67,7 +65,7 @@ export function releasePatchSource(code) {
 }
 
 export function releaseAllPatchSources() {
-  for (const code of [...sourceCache.keys()]) releasePatchSource(code);
+  for (const code of sourceCache.keys()) releasePatchSource(code);
 }
 
 function sourceRecord(code) {
@@ -197,11 +195,8 @@ export function releasePatchContexts() {
   }
 }
 
-// acorn fills each node type's fields in one fixed order, so the keys that can
-// hold children are known per type and no other key needs enumerating. This
-// lists every node type acorn 8.18 produces without preserveParens; a type
-// missing here falls back to enumerating its keys. Regenerate it together with
-// acorn.mjs.
+// Child keys for acorn 8.18 without preserveParens; update with acorn.mjs.
+// Unknown node types fall back to their own keys.
 const CHILD_KEYS = {
   ArrayExpression: ['elements'], ArrayPattern: ['elements'], ArrowFunctionExpression: ['params', 'body'],
   AssignmentExpression: ['left', 'right'], AssignmentPattern: ['left', 'right'], AwaitExpression: ['argument'],
@@ -234,23 +229,12 @@ export function walk(root, visit) {
   while (pending.length) {
     const parent = pending.pop(), node = pending.pop();
     if (visit(node, parent) === false) continue;
-    const keys = CHILD_KEYS[node.type];
-    if (keys) {
-      for (let i = 0; i < keys.length; i++) {
-        const value = node[keys[i]];
-        if (value?.type) pending.push(value, node);
-        else if (Array.isArray(value)) {
-          for (let j = 0; j < value.length; j++) if (value[j]?.type) pending.push(value[j], node);
-        }
-      }
-      continue;
-    }
-    for (const key in node) {
-      if (!Object.hasOwn(node, key)) continue;
-      const value = node[key];
+    const keys = CHILD_KEYS[node.type] ?? Object.keys(node);
+    for (let i = 0; i < keys.length; i++) {
+      const value = node[keys[i]];
       if (value?.type) pending.push(value, node);
       else if (Array.isArray(value)) {
-        for (const child of value) if (child?.type) pending.push(child, node);
+        for (let j = 0; j < value.length; j++) if (value[j]?.type) pending.push(value[j], node);
       }
     }
   }

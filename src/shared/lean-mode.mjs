@@ -16,14 +16,6 @@ const SETTINGS = {
 };
 
 function leanApply(settingsPath) {
-  const writeSettings = (value) => {
-    try {
-      fs.mkdirSync(dirname(settingsPath), { recursive: true });
-      fs.writeFileSync(settingsPath, JSON.stringify(value, null, 2) + "\n");
-    } catch (error) {
-      throw new Error('[clawgod] Cannot write ' + settingsPath + ': ' + error.message, { cause: error });
-    }
-  };
   const s = readJsonConfig(settingsPath);
   if (s.permissions === undefined) s.permissions = {};
   if (!s.permissions || typeof s.permissions !== 'object' || Array.isArray(s.permissions)) throw new Error('[clawgod] Invalid ' + settingsPath + ': permissions must be an object.');
@@ -46,7 +38,14 @@ function leanApply(settingsPath) {
   if (kept.length !== s.permissions.deny.length) { s.permissions.deny = kept; changed = true; }
   const ex = new Set(s.permissions.deny);
   for (const t of DENY) { if (!ex.has(t)) { s.permissions.deny.push(t); changed = true; } }
-  if (changed) writeSettings(s);
+  if (changed) {
+    try {
+      fs.mkdirSync(dirname(settingsPath), { recursive: true });
+      fs.writeFileSync(settingsPath, JSON.stringify(s, null, 2) + "\n");
+    } catch (error) {
+      throw new Error('[clawgod] Cannot write ' + settingsPath + ': ' + error.message, { cause: error });
+    }
+  }
 }
 
 export { leanApply, DENY, FLAGS, SETTINGS };

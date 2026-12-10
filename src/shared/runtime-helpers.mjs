@@ -84,11 +84,9 @@ function instructionFileFilter(original) {
 }
 
 const NO_OVERRIDE = Symbol('clawgod:no-override');
-const FLAG_OVERRIDES = (() => {
-  return Object.assign({}, flagDefaults,
-    readJsonConfig(path.join(os.homedir(), '.clawgod', 'flags.json')),
-    parseJsonConfig(process.env.CLAWGOD_FLAGS || '{}', 'CLAWGOD_FLAGS'));
-})();
+const FLAG_OVERRIDES = Object.assign({}, flagDefaults,
+  readJsonConfig(path.join(os.homedir(), '.clawgod', 'flags.json')),
+  parseJsonConfig(process.env.CLAWGOD_FLAGS || '{}', 'CLAWGOD_FLAGS'));
 
 function flagOverride(flag) {
   if (typeof flag !== 'string') return NO_OVERRIDE;

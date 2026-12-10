@@ -1,7 +1,4 @@
-// Per-file patch procedures (regex patches match per shard) and the executors
-// that schedule them: in-process on this thread, or on worker threads that each
-// own one shard of the graph. Workers print nothing; every result and failure
-// returns to patch.mjs, which owns the log lines and the abort path.
+// Workers return results and failures to patch.mjs, which owns logging and aborts.
 import { Worker, isMainThread, parentPort } from 'node:worker_threads';
 import { availableParallelism, freemem, totalmem } from 'node:os';
 import { dirname, resolve as resolvePath, sep } from 'node:path';
@@ -62,8 +59,7 @@ const readContext = (files, name) => {
   });
 };
 
-// One graph file: the upstream AST patches, the pentest scanners, and when
-// captured the summary the pruner starts from (parsing files no scanner read).
+// Scan one file and optionally capture the pruner's initial summary.
 function scan({ files, promptScans, analysis }, { file, capture }) {
   const content = files[file];
   let tree;
@@ -84,8 +80,7 @@ function scan({ files, promptScans, analysis }, { file, capture }) {
   return { file, result, pentest, summary, record: record && withoutCode(record) };
 }
 
-// A rewritten source: parsed again for syntax, then summarized for the pruner
-// when one is kept (dry-run and verify only need the syntax check).
+// Reparse rewritten source; only apply mode needs a pruner summary.
 function summarize({ analysis }, { file, content, capture }) {
   const tree = parsePatchSource(content);
   if (!capture) return { file };
@@ -93,11 +88,8 @@ function summarize({ analysis }, { file, content, capture }) {
   return { file, summary: withoutCode(analysis.inspect(content, file)) };
 }
 
-// One regex patch over a shard's files, in file order. A thread's copy of the
-// graph lags behind the caller's, so the files rewritten since the previous
-// patch travel with the job. Each match travels as its captures, index and
-// rule: a RegExp result would carry the whole file as `input`, and a replacer
-// is a function.
+// Sync changed files before matching a shard in file order. Return captures,
+// index and rule only: RegExp results carry full source; replacers cannot be cloned.
 function match({ files, shard }, { patch, changed }) {
   Object.assign(files, changed);
   const p = PATCH_RULES.find(entry => entry.id === patch);
@@ -139,14 +131,12 @@ function match({ files, shard }, { patch, changed }) {
   return out;
 }
 
-// Whether any of a shard's current sources still carries an anchor.
 function anchors({ files, shard }, { anchors, changed }) {
   Object.assign(files, changed);
   return shard.some(file => hasPatchAnchors(files[file], [anchors]));
 }
 
-// Final policy and branding cleanup of one source, then the required-hook
-// audit of the surviving prompt modules.
+// Clean final source, then audit surviving prompt hooks.
 export function finalize({ promptScans }, { content, promptSource, record, verify }) {
   if (record) promptScans.set(content, record);
   let next = content, finalized = false, audit = promptSource;
@@ -179,8 +169,6 @@ export function finalize({ promptScans }, { content, promptSource, record, verif
   return { content: finalized ? next : undefined, finalized, hooks };
 }
 
-// A prune step for one file. Folds carry the constants and exports of their
-// fixpoint iteration; a thread receives that snapshot once, not per job.
 const pruneAs = kind => (runtime, job) => {
   const value = runPruneJob(runtime.analysis, kind, { ...runtime.pruneState, ...job });
   if (kind === 'summary') return withoutCode(value);
@@ -212,8 +200,7 @@ export function createShards(files, count) {
   return name => shards.get(name) ?? 0;
 }
 
-// Both executors resolve to one result per job, in job order, and reject a
-// failed job with its error plus the job index, so the caller can name the file.
+// Executors preserve job order and attach the failing job's index to errors.
 function createLocalExecutor(runtime) {
   return {
     size: 1,
@@ -290,10 +277,8 @@ function createThreadExecutor(count, init) {
   };
 }
 
-// `init(shard)` says what a thread of that shard needs for its phase: the scan
-// takes the whole graph plus the files it matches regex patches for, the prune
-// and the final pass only the file names. `analysis` is only read by the
-// in-process executor, which shares the caller's summaries.
+// Scan threads share graph source; later phases receive names only.
+// The local executor shares the caller's analysis.
 export function createExecutor(count, init, analysis) {
   if (count === 1) return createLocalExecutor(createRuntime(init(0), analysis));
   let sources;

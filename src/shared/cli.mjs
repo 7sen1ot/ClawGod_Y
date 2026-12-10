@@ -150,14 +150,12 @@ if (!versionOnly && !probeTools) {
     process.exit(1);
   }
   let _identityMarkers;
-  let _stripMemory;
   const _extra = readJsonConfig(join(clawgodDir, 'assembly.json'));
   if (Array.isArray(_extra.identityMarkers)) _identityMarkers = _extra.identityMarkers;
-  _stripMemory = _extra.stripMemory;
   globalThis.__clawgodAssembly = Object.freeze({
     customPrompt: _customPrompt,
     requireCustomPrompt: true,
-    stripMemory: _stripMemory,
+    stripMemory: _extra.stripMemory,
     identityMarkers: _identityMarkers && Object.freeze(_identityMarkers.slice()),
   });
 }
