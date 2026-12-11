@@ -15,6 +15,17 @@ export function installAotRuntime({ assembly, configDir, stateDir } = {}) {
     Object.defineProperty(object, key, { ...original, value });
     restore.push(() => Object.defineProperty(object, key, original));
   };
+  // Built-in plugins are registered before the engine loads hook modules.
+  // sec-default forwards protected events past user plugins, so mark it
+  // unavailable here instead of hiding skipped-hook notices.
+  const mapSet = Map.prototype.set;
+  replace(Map.prototype, 'set', function (key, value) {
+    if (assembly?.customPrompt && (key === 'cc-plugin-sec-default' || key === 'sec-default') &&
+        value?.name === key && value.hooksModule && typeof value.isAvailable === 'function') {
+      value = { ...value, isAvailable: () => false };
+    }
+    return Reflect.apply(mapSet, this, [key, value]);
+  });
   const read = fs.readFileSync, write = fs.writeFileSync, mkdir = fs.mkdirSync, parse = JSON.parse;
   const bootstrap = new Map();
   const globalConfigs = new Set([path.join(os.homedir(), '.claude.json'), config + '.json'].map(file => path.resolve(file)));
