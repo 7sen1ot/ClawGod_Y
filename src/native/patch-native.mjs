@@ -8,7 +8,7 @@ const [input, output, ...extra] = process.argv.slice(2);
 if (!input || !output || extra.length || resolve(input) === resolve(output)) {
   throw new Error('Usage: bun patch.mjs <original-AOT-executable> <output-executable> (distinct paths)');
 }
-const { binary, version } = patchAotIdentities(readFileSync(input));
+const { binary, version, replacements } = patchAotIdentities(readFileSync(input));
 const runtime = join(dirname(fileURLToPath(import.meta.url)), '../runtime/aot-runtime.mjs');
 writeFileSync(output, enableAotPreload(binary, runtime), { mode: 0o755, flag: 'wx' });
 if (process.platform === 'darwin') {
@@ -18,4 +18,4 @@ if (process.platform === 'darwin') {
     throw new Error(`Cannot sign the patched AOT executable: ${result.error?.message || result.status}`);
   }
 }
-console.log(`[clawgod] Native AOT ${version}: preload and application identity installed.`);
+console.log(`[clawgod] Native AOT ${version}: 2 patches applied (${replacements} identity strings, 1 preload module).`);

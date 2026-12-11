@@ -50,6 +50,16 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then native="$native.exe"; fi
           version=$(cat "$HOME/.clawgod/.upstream-version")
           node tests/compat/tui-smoke.mjs --cli "$native" --version "$version" --output "$RUNNER_TEMP/clawgod-tui"
+      - name: Upload terminal regression evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: native-tui-${{ matrix.os }}
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/clawgod-tui/*.log
+            ${{ runner.temp }}/clawgod-tui/*.txt
+            ${{ runner.temp }}/clawgod-tui/*.json
       - name: Uninstall and preserve configuration
         shell: bash
         run: |

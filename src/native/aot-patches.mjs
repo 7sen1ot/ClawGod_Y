@@ -315,7 +315,7 @@ export function patchAotIdentities(original) {
     slot.start = offset + size;
   }
   applyStringChanges(text, strings, changes);
-  return { binary, version };
+  return { binary, version, replacements: changes.size };
 }
 
 function applyStringChanges(text, strings, changes) {

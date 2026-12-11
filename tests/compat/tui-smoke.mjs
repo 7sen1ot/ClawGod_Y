@@ -20,6 +20,10 @@ async function runCase(args, name, command) {
   const home = join(args.output, name + '-home');
   const cwd = join(home, 'project');
   mkdirSync(cwd, { recursive: true });
+  const config = join(home, '.claude');
+  mkdirSync(config, { recursive: true });
+  // Choose the renderer explicitly so its first-run offer cannot capture input.
+  writeFileSync(join(config, 'settings.json'), JSON.stringify({ tui: 'default' }));
   writeFileSync(join(home, '.claude.json'), JSON.stringify({
     hasCompletedOnboarding: true, lastOnboardingVersion: args.version,
     theme: 'dark', customApiKeyResponses: { approved: ['ci-local-only'] },
@@ -121,13 +125,11 @@ async function runCase(args, name, command) {
       if (apiError) throw apiError;
       if (terminalError) throw terminalError;
       const now = performance.now();
+      if (typedAt !== undefined && !submitted && now - typedAt >= 200) {
+        writeInput('\r');
+        submitted = true;
+      }
       const text = visible();
-      const lines = text.split('\n');
-      // Startup menus also use ❯. Only type into the bordered prompt, then
-      // wait for its paste event to render before sending Enter.
-      const inputLine = lines.find((line, index) => /^❯(?:\s|$)/.test(line.trimStart()) &&
-        /^─{10,}$/.test(lines[index - 1]?.trim() || '') &&
-        /^─{10,}$/.test(lines[index + 1]?.trim() || ''));
       if (raw.includes(MISSING_API)) {
         reason = 'renderer API is missing';
         break;
@@ -137,13 +139,9 @@ async function runCase(args, name, command) {
         break;
       }
       headerSeen ||= text.includes(name === 'native' ? 'Claude Code' : 'ClawGod_Y') && text.includes(args.version);
-      if (headerSeen && inputLine !== undefined && typedAt === undefined) {
-        writeInput('\x1b[200~' + PROMPT + '\x1b[201~');
+      if (headerSeen && text.includes('❯') && typedAt === undefined) {
+        writeInput(PROMPT);
         typedAt = now;
-      }
-      if (typedAt !== undefined && !submitted && inputLine?.includes(PROMPT) && now - typedAt >= 200) {
-        writeInput('\r');
-        submitted = true;
       }
       if (submitted && text.includes(REPLY) && requests.some(request => request.saw_prompt)) {
         passed = true;
@@ -171,7 +169,6 @@ async function runCase(args, name, command) {
       await new Promise(accept => server.close(() => accept(undefined)));
       writeFileSync(join(args.output, `${name}.raw.log`), raw);
       writeFileSync(join(args.output, `${name}.screen.txt`), visible());
-      if (!passed) console.error(`${name}: terminal screen at failure\n${visible()}`);
       screen.dispose();
       const result = {
         case: name, passed, reason, header_seen: headerSeen, submitted, requests,
