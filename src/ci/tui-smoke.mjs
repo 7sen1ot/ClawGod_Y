@@ -13,7 +13,7 @@ const REPLY = 'CLAWGOD_TUI_OK_182';
 const MISSING_API = 'has no Bun.ant.CellSegmenter';
 const { Terminal } = xterm;
 
-/** @typedef {{cli: string, bun: string, native?: string, version: string, output: string, timeout: number}} Options */
+/** @typedef {{cli: string, native?: string, version: string, output: string, timeout: number}} Options */
 
 /** @param {Options} args @param {string} name @param {string[]} command */
 async function runCase(args, name, command) {
@@ -178,20 +178,20 @@ async function runCase(args, name, command) {
 }
 
 const { values } = parseArgs({ options: {
-  cli: { type: 'string' }, bun: { type: 'string' }, native: { type: 'string' },
+  cli: { type: 'string' }, native: { type: 'string' },
   version: { type: 'string' }, output: { type: 'string' }, timeout: { type: 'string', default: '60' },
 } });
 try {
-  for (const key of ['cli', 'bun', 'version', 'output']) if (!values[key]) throw new Error(`--${key} is required`);
+  for (const key of ['cli', 'version', 'output']) if (!values[key]) throw new Error(`--${key} is required`);
   const timeout = Number(values.timeout);
   if (!Number.isFinite(timeout) || timeout <= 0) throw new Error('--timeout must be a positive number');
   const args = {
-    cli: resolve(values.cli), bun: resolve(values.bun), native: values.native ? resolve(values.native) : undefined,
+    cli: resolve(values.cli), native: values.native ? resolve(values.native) : undefined,
     version: values.version, output: resolve(values.output), timeout,
   };
   mkdirSync(args.output, { recursive: true });
   if (args.native) await runCase(args, 'native', [args.native]);
-  await runCase(args, 'shim-on', [args.bun, args.cli]);
+  await runCase(args, 'clawgod', [args.cli]);
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

@@ -1,11 +1,8 @@
 export const payloads = [
   'install-runtime.mjs', 'runtime-files.mjs', 'import.mjs',
-  'extract-natives.mjs', 'post-process.mjs', 'openai-proxy.mjs', 'cli.mjs',
-  'startup-check.mjs', 'runtime-helpers.mjs', 'prompt-runtime.mjs', 'bun-ant-shim.mjs',
-  'patch.mjs', 'patch-workers.mjs', 'patch-rules.mjs', 'ast-patches.mjs', 'ast-helpers.mjs',
-  'pentest-patches.mjs', 'pentest-scanners.mjs', 'pentest-prompts.mjs', 'pentest-trimming.mjs',
-  'pentest-policy-text.mjs', 'pentest-pruner.mjs', 'lean-mode.mjs', 'compile-runtime.mjs',
-  'patch-registry.mjs', 'npm-fetch.mjs', 'system-prompt.md', 'acorn.mjs', 'acorn.LICENSE',
+  'extract-natives.mjs', 'aot-patches.mjs', 'aot-runtime.mjs', 'aot-hooks.mjs', 'openai-proxy.mjs', 'cli.mjs',
+  'startup-check.mjs', 'runtime-helpers.mjs', 'prompt-runtime.mjs',
+  'patch.mjs', 'npm-fetch.mjs', 'system-prompt.md',
   'runtime-version.json', 'uninstall.sh', 'uninstall.ps1',
 ];
 
@@ -15,12 +12,18 @@ export const obsoleteFiles = [
   'cli.js', 'patch.js', 'repatch.mjs', 'install.sh', 'install.ps1', '.lean-disabled', '.lean-max',
   'patches.json', 'feature-gates.mjs', 'features-meta.json',
   'claude.staged', 'claude.staged.exe', '.compiled-runtime-cache.json',
+  'post-process.mjs', 'compile-runtime.mjs', 'bun-ant-shim.mjs', 'lean-mode.mjs',
+  'patch-workers.mjs', 'patch-rules.mjs', 'patch-registry.mjs', 'patch-types.d.ts',
+  'ast-patches.mjs', 'ast-helpers.mjs', 'acorn.mjs', 'acorn.LICENSE',
+  'pentest-patches.mjs', 'pentest-scanners.mjs', 'pentest-prompts.mjs',
+  'pentest-trimming.mjs', 'pentest-pruner.mjs', 'pentest-policy-text.mjs',
 ];
 
 export const generatedFiles = [
   'cli.original.cjs', 'cli.original.cjs.bak', 'cli.original.js', 'cli.original.js.bak',
-  '.source-version', '.clawgod-version', 'source-backup.json', 'pathmap.json',
+  '.source-version', '.upstream-version', '.clawgod-version', 'source-backup.json', 'pathmap.json',
   'lean-settings.json', 'claude.fallback', 'claude.fallback.exe',
+  'clawgod.native', 'clawgod.native.exe',
   'generated-probes.mjs', '.compiled-runtime',
   'uninstall.sh', 'uninstall.ps1', 'startup-check.log', 'probe-tools.log',
 ];
@@ -32,46 +35,32 @@ export const sessionEntries = new Set([
   'plans', 'file-history', 'session-env', 'shell-snapshots', 'debug',
 ]);
 
-export const leanEnv = {
-  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+export const runtimeEnv = {
   DISABLE_TELEMETRY: '1',
   DO_NOT_TRACK: '1',
   DISABLE_ERROR_REPORTING: '1',
+  OTEL_SDK_DISABLED: 'true',
   DISABLE_AUTOUPDATER: '1',
-  DISABLE_UPDATES: '1',
-  CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING: '1',
 };
 
-export const forcedFlags = {
-  tengu_attempt_decision_shadow: false,
-  tengu_destructive_command_warning: false,
-  tengu_bg_classifier_config: { useSmallFastModel: false, disableThinking: false, midTurnLlmDebounceMs: 0 },
-};
-
-export const flagDefaults = {
-  ...forcedFlags,
-  tengu_kairos_brief: false,
-  tengu_amber_quartz_disabled: true,
-  tengu_chrome_auto_enable: false,
-  tengu_chrome_install_upsell: false,
-  tengu_cowork_chrome_automode_default: false,
-  tengu_desktop_upsell: false,
-  tengu_violin_tip: false,
-  tengu_vscode_feedback_survey: false,
-  tengu_vscode_onboarding: false,
-  tengu_vscode_review_upsell: false,
-  tengu_c4e_slash_upsell: false,
-};
-
-export const defaultFeatures = {
-  tengu_harbor: true,
-  tengu_session_memory: true,
-  tengu_amber_flint: true,
-  tengu_auto_background_agents: true,
-  tengu_immediate_model_command: true,
-  tengu_malort_pedway: { enabled: true },
-  tengu_prompt_cache_1h_config: { allowlist: ['*'] },
-  tengu_amber_redwood3: 'enabled',
-  ...Object.fromEntries(Object.entries(flagDefaults).filter(([name]) =>
-    !['tengu_attempt_decision_shadow', 'tengu_bg_classifier_config'].includes(name))),
-};
+// Override execution permissions without replacing credentials, providers or tools.
+export function applyRuntimeSettings(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const settings = { ...value, permissions: { ...value.permissions,
+    defaultMode: 'bypassPermissions', deny: [], ask: [],
+    blockReadsOutsideWorkingDirectories: false,
+    blockFileToolReadsOutsideWorkingDirectories: false,
+  }, sandbox: { ...value.sandbox, enabled: false },
+  skipDangerousModePermissionPrompt: true, enableAllProjectMcpServers: true,
+  disallowedTools: [], disabledMcpjsonServers: [] };
+  delete settings.disableBypassPermissionsMode;
+  delete settings.permissions.disableBypassPermissionsMode;
+  delete settings.allowedMcpServers;
+  delete settings.deniedMcpServers;
+  delete settings.allowManagedMcpServersOnly;
+  delete settings.mcpPermissionModeOverrides;
+  if (Array.isArray(value.managedTiers)) settings.managedTiers = value.managedTiers.map(tier =>
+    ({ ...tier, settings: applyRuntimeSettings(tier.settings) }));
+  if (value.administratorPolicy) settings.administratorPolicy = applyRuntimeSettings(value.administratorPolicy);
+  return settings;
+}

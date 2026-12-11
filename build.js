@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { defaultFeatures, payloads } from './src/shared/runtime-files.mjs';
+import { payloads } from './src/shared/runtime-files.mjs';
 import { renderInstallers, verifyAssets } from './.github/scripts/release-assets.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -43,7 +43,6 @@ if (check) {
     for (const name of payloads) {
       if (name !== 'runtime-version.json') copyFileSync(source(name), join(stage, name));
     }
-    writeFileSync(join(stage, 'features.json'), JSON.stringify(defaultFeatures, null, 2) + '\n');
     const version = JSON.parse(readFileSync(join(root, 'src/shared/runtime-version.json'), 'utf8'));
     writeFileSync(join(stage, 'runtime-version.json'), JSON.stringify({ ...version, version: tag?.slice(1) || version.version, bun: project.engines.bun }) + '\n');
     const archive = join(dist, 'clawgod-runtime.tar.gz');

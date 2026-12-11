@@ -7,7 +7,14 @@
     "checkJs": false,
     "noEmit": true,
     "skipLibCheck": true,
-    "types": ["bun-types"]
+    "types": [
+      "bun-types"
+    ]
   },
-  "files": ["src/shared/ast-patches.mjs", "src/shared/pentest-pruner.mjs", "src/shared/openai-proxy.mjs", "src/ci/tui-smoke.mjs"]
+  "files": [
+    "src/shared/aot-patches.mjs",
+    "src/shared/aot-runtime.mjs",
+    "src/shared/openai-proxy.mjs",
+    "src/ci/tui-smoke.mjs"
+  ]
 }

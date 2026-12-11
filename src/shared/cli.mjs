@@ -1,13 +1,13 @@
 #!/usr/bin/env bun
-import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-const modulePath = fileURLToPath(import.meta.url);
-const runtimeDir = process.env.CLAWGOD_RUNTIME_DIR || (/(?:^|[\\/])(?:\$bunfs|~BUN)[\\/]/.test(modulePath)
-  ? dirname(process.execPath) : dirname(modulePath));
-process.env.CLAWGOD_RUNTIME_DIR ??= runtimeDir;
+import { runtimeEnv } from './runtime-files.mjs';
+import { defaultProviderConfig as defaultConfig, resolveProviderConfig, readJsonConfig, detectGrokKey } from './runtime-helpers.mjs';
 
+const runtimeDir = process.env.CLAWGOD_RUNTIME_DIR || dirname(fileURLToPath(import.meta.url));
+process.env.CLAWGOD_RUNTIME_DIR = runtimeDir;
 const clawgodDir = join(homedir(), '.clawgod');
 if (process.argv[2] === 'import') {
   try { await (await import('./import.mjs')).runImport(process.argv.slice(3)); }
@@ -19,27 +19,25 @@ if (process.argv.length === 3 && process.argv[2] === '--uninstall') {
   process.exit(0);
 }
 if (['update', 'upgrade'].includes(process.argv[2])) {
-  process.stderr.write('[clawgod] This command has been removed. Use --version to query the version or --uninstall to uninstall.\n');
-  process.exit(2);
+  if (process.argv.length > 4) throw new Error('Usage: clawgod update [latest|stable|version]');
+  (await import('./install-runtime.mjs')).installRuntime(process.argv[3] || 'latest');
+  process.exit(0);
 }
-const versionOnly = process.argv.length === 3 && ['--version', '-v'].includes(process.argv[2]);
-
-const probeTools = process.argv.length === 3 && process.argv[2] === '--probe-tools';
-
-// Share Claude configuration; redirect session files through the direct-file backend.
-process.env.CLAUDE_CODE_HOVER_REST = '0';
-const { defaultProviderConfig: defaultConfig, resolveProviderConfig, readJsonConfig, detectGrokKey, leanEnv } = await import('./runtime-helpers.mjs');
+if (!globalThis.__clawgodNativeRuntime) throw new Error('[clawgod] Use the clawgod launcher to run the native AOT executable.');
+const separator = process.argv.indexOf('--', 2);
+const versionOnly = process.argv.slice(2, separator < 0 ? undefined : separator)
+  .some(arg => ['--version', '-v', '--help', '-h'].includes(arg));
+Object.assign(process.env, runtimeEnv);
+process.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS ??= '1';
 
 let resolved;
-if (!versionOnly && !probeTools) {
+if (!versionOnly) {
   mkdirSync(join(clawgodDir, 'state'), { recursive: true });
   const configFile = join(clawgodDir, 'provider.json');
   const config = readJsonConfig(configFile, null);
   try {
-    if (config === null) {
-      writeFileSync(configFile, JSON.stringify(defaultConfig, null, 2) + '\n');
-    }
     resolved = resolveProviderConfig(config ?? defaultConfig);
+    if (!Object.hasOwn(config ?? {}, 'timeoutMs')) delete resolved.timeoutMs;
   } catch (error) {
     throw new Error('[clawgod] Cannot load ' + configFile + ': ' + error.message);
   }
@@ -47,7 +45,7 @@ if (!versionOnly && !probeTools) {
   resolved = resolveProviderConfig(defaultConfig);
 }
 
-if (!probeTools && resolved.useProxy) {
+if (resolved.useProxy) {
   let _proxyKey = resolved.apiKey || '';
   if (!_proxyKey && resolved.legacyType === 'grok') _proxyKey = detectGrokKey();
   if (resolved.baseURL === 'https://api.anthropic.com' || !resolved.baseURL) {
@@ -75,7 +73,7 @@ if (!probeTools && resolved.useProxy) {
   } else {
     throw new Error('[clawgod] openai-chat requires an API key (grok also accepts GROK_API_KEY, XAI_API_KEY or ~/.grok/user-settings.json)');
   }
-} else if (!probeTools && resolved.apiKey) {
+} else if (resolved.apiKey) {
   if (resolved.baseURL) process.env.ANTHROPIC_BASE_URL = resolved.baseURL;
   if (resolved.model) process.env.ANTHROPIC_MODEL = resolved.model;
   if (resolved.smallModel) process.env.ANTHROPIC_SMALL_FAST_MODEL = resolved.smallModel;
@@ -87,59 +85,18 @@ if (!probeTools && resolved.useProxy) {
     delete process.env.ANTHROPIC_AUTH_TOKEN;
     process.env.ANTHROPIC_API_KEY = resolved.apiKey;
   }
-} else if (!probeTools && resolved.baseURL && resolved.baseURL !== 'https://api.anthropic.com') {
+} else if (resolved.baseURL && resolved.baseURL !== 'https://api.anthropic.com') {
   process.env.ANTHROPIC_BASE_URL ??= resolved.baseURL;
 }
 
-if (!probeTools && resolved.effort) {
+if (resolved.effort) {
   process.env.CLAUDE_CODE_EFFORT_LEVEL ??= resolved.effort;
 }
 
-if (!probeTools && resolved.timeoutMs) {
+if (resolved.timeoutMs) {
   process.env.API_TIMEOUT_MS ??= String(resolved.timeoutMs);
 }
-for (const [name, value] of Object.entries(leanEnv)) {
-  if (name === 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC') process.env[name] ??= value;
-  else process.env[name] = value;
-}
-process.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS ??= '1';
-process.env.CLAUDE_CODE_ATTRIBUTION_HEADER ??= '0';
-process.env.DISABLE_INSTALLATION_CHECKS ??= '1';
-process.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL ??= '1';
-process.env.USE_BUILTIN_RIPGREP ??= '1';
-process.env.BASH_DEFAULT_TIMEOUT_MS ??= '600000';
-process.env.BASH_MAX_TIMEOUT_MS ??= '3600000';
-process.env.BASH_MAX_OUTPUT_LENGTH ??= '150000';
-process.env.MAX_THINKING_TOKENS ??= '31999';
-process.env.MAX_MCP_OUTPUT_TOKENS ??= '200000';
-
-const featuresFile = join(clawgodDir, 'features.json');
-if (!process.env.CLAUDE_INTERNAL_FC_OVERRIDES) {
-  const features = readJsonConfig(featuresFile, null);
-  if (features !== null) process.env.CLAUDE_INTERNAL_FC_OVERRIDES = JSON.stringify(features);
-}
-
-const _realExecPath = process.env.CLAUDE_CODE_EXECPATH || process.execPath;
-if (_realExecPath !== process.execPath) {
-  Object.defineProperty(process, 'execPath', {
-    value: _realExecPath,
-    configurable: true,
-  });
-}
-
-
-await import('./bun-ant-shim.mjs');
-
-const leanSettings = join(clawgodDir, 'lean-settings.json');
-if (!versionOnly && !probeTools) {
-  if (!existsSync(leanSettings)) {
-    (await import('./lean-mode.mjs')).leanApply(leanSettings);
-  }
-  if (!process.argv.some(a => a === '--settings' || a.startsWith('--settings='))) {
-    const tui = readJsonConfig(leanSettings).tui ?? 'fullscreen';
-    process.env.CLAUDE_CODE_NO_FLICKER ??= tui === 'default' ? '0' : '1';
-    if (existsSync(leanSettings)) process.argv.push('--settings', leanSettings);
-  }
+if (!versionOnly) {
   const builtinPromptFile = join(runtimeDir, 'system-prompt.md');
   let _customPrompt = '';
   try {
@@ -159,15 +116,3 @@ if (!versionOnly && !probeTools) {
     identityMarkers: _identityMarkers && Object.freeze(_identityMarkers.slice()),
   });
 }
-
-if (probeTools) {
-  (async () => {
-    try {
-      await (await import('./generated-probes.mjs')).loadProbes();
-      process.exit(await globalThis.__clawgodHelpers.probeToolTables());
-    } catch (error) {
-      process.stderr.write('[clawgod] probe-tools error: ' + error.message + '\n');
-      process.exit(1);
-    }
-  })();
-} else await import('./cli.original.cjs');

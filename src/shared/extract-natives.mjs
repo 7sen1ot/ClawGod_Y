@@ -1,17 +1,7 @@
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
-
 const TRAILER             = Buffer.from('\n---- Bun! ----\n');
 const BUN_SECTION_NAME    = '.bun';
 const OFFSET_STRUCT_SIZE  = 32;
 const MODULE_RECORD_SIZE  = 52;
-
-const LOADERS = {
-  0:'jsx', 1:'js', 2:'ts', 3:'tsx', 4:'css', 5:'file', 6:'json', 7:'jsonc',
-  8:'toml', 9:'wasm', 10:'napi', 11:'base64', 12:'dataurl', 13:'text',
-  14:'bunsh', 15:'sqlite', 16:'sqlite_embedded', 17:'html', 18:'yaml',
-  19:'json5', 20:'md',
-};
 
 const ELF_MAGIC_LE          = 0x464c457f;
 const ELF_EI_CLASS          = 0x04;
@@ -77,10 +67,6 @@ function checkedSlice(buf, off, size, what) {
     die(`${what} out of bounds: offset=${off} size=${size} buf=${buf.length}`);
   }
   return buf.subarray(off, off + size);
-}
-
-function decodeName(buf) {
-  return buf.toString('utf8').replace(/\u0000+$/u, '');
 }
 
 function findSectionElf(buf) {
@@ -226,104 +212,35 @@ function parseOffsets(payload) {
     modules_offset: payload.readUInt32LE(start + 8),
     modules_size:   payload.readUInt32LE(start + 12),
     entry_point_id: payload.readUInt32LE(start + 16),
+    flags:         payload.readUInt32LE(start + 28),
   };
 }
 
-function parseModules(payload, offsets) {
-  if (offsets.modules_size % MODULE_RECORD_SIZE !== 0) {
-    die(`modules table size not a multiple of ${MODULE_RECORD_SIZE}: ${offsets.modules_size}`);
-  }
-  const count = offsets.modules_size / MODULE_RECORD_SIZE;
-  if (offsets.entry_point_id >= count) die(`entry_point_id ${offsets.entry_point_id} >= ${count}`);
-  const table = checkedSlice(payload, offsets.modules_offset, offsets.modules_size, 'modules table');
-  const out = [];
-  for (let i = 0; i < count; i++) {
-    const rec        = table.subarray(i * MODULE_RECORD_SIZE, (i + 1) * MODULE_RECORD_SIZE);
-    const nameOff    = rec.readUInt32LE(0);
-    const nameSize   = rec.readUInt32LE(4);
-    const contentOff = rec.readUInt32LE(8);
-    const contentSize= rec.readUInt32LE(12);
-    const loaderId   = rec.readUInt8(49);
-    const name = decodeName(checkedSlice(payload, nameOff, nameSize, `module[${i}].name`));
-    const content = checkedSlice(payload, contentOff, contentSize, `module[${i}].content`);
-    out.push({
-      entry: i === offsets.entry_point_id,
-      name,
-      content,
-      loader: LOADERS[loaderId] ?? `unknown(${loaderId})`,
-    });
-  }
-  return out;
-}
-
-function main() {
-  const [,, binaryPath, outputDir] = process.argv;
-  if (!binaryPath || !outputDir) {
-    console.error('Usage: extract-natives.mjs <binary-path> <output-dir>');
-    process.exit(1);
-  }
-  if (!existsSync(binaryPath)) {
-    console.error(`Binary not found: ${binaryPath}`);
-    process.exit(1);
-  }
-
-  const buf = readFileSync(binaryPath);
-  console.log(`Size:    ${(buf.length / 1024 / 1024).toFixed(1)} MB`);
-
+export function readNativeExecutable(buf) {
   const section = findBunSection(buf);
-  console.log(`Format:  ${section.format} (${section.arch}-${section.os})`);
-
-  const sectionData = checkedSlice(buf, section.rawOffset, section.rawSize, '.bun section');
-  const payload     = parsePayload(sectionData);
-  const offsets     = parseOffsets(payload);
-  const modules     = parseModules(payload, offsets);
-  console.log(`Modules: ${modules.length} (entry id=${offsets.entry_point_id})`);
-
-  mkdirSync(outputDir, { recursive: true });
-
-  const BUN_MOUNT_RE = /^(?:\/\$bunfs\/root|[A-Za-z]:\/~BUN\/root)\//;
-  const platDir = `${section.arch}-${section.os}`;
-  const graphDir = join(outputDir, 'bunfs');
-  const pathMap = {};
-  mkdirSync(graphDir, { recursive: true });
-
-  let cliCount = 0, napiCount = 0, dropped = 0;
-  for (const m of modules) {
-    const normName = m.name.replaceAll('\\', '/');
-    const mount = normName.match(BUN_MOUNT_RE);
-    const sub = mount ? normName.slice(mount[0].length) : null;
-    const flat = sub?.replace(/\//g, '__');
-    const base = m.loader === 'napi' ? normName.split('/').pop().replace(/\.node$/i, '') : null;
-    if (sub) {
-      pathMap[normName] = { path: m.entry ? 'cli.original.cjs'
-        : m.loader === 'napi' ? `vendor/${base}/${platDir}/${base}.node` : `bunfs/${flat}`, loader: m.loader };
-    }
-    if (m.entry) {
-      const out = join(outputDir, 'cli.original.js');
-      writeFileSync(out, m.content);
-      console.log(`  cli.js   ${(m.content.length / 1024 / 1024).toFixed(2)} MB → ${out} (${m.name})`);
-      cliCount++;
-    } else if (m.loader === 'napi') {
-      if (!base) { console.warn(`  skip napi ${m.name}: empty basename`); dropped++; continue; }
-      const dir = join(outputDir, 'vendor', base, platDir);
-      mkdirSync(dir, { recursive: true });
-      const out = join(dir, `${base}.node`);
-      writeFileSync(out, m.content);
-      console.log(`  napi     ${(m.content.length / 1024).toFixed(0).padStart(5)} KB → ${out}`);
-      napiCount++;
-    } else {
-      // Only modules inside the Bun mount join the extracted graph.
-      if (sub) writeFileSync(join(graphDir, flat), m.content);
-      dropped++;
-    }
-  }
-  console.log(`Extracted: ${cliCount} cli.js + ${napiCount} napi + chunk-graph (${dropped} other)`);
-  if (cliCount !== 1) {
-    console.error(`error: expected exactly 1 entry-point, got ${cliCount}`);
-    process.exit(2);
-  }
-  writeFileSync(join(outputDir, 'pathmap.json'), JSON.stringify(pathMap, null, 0) + '\n');
-  console.log(`Graph chunks: ${modules.filter((m) => m.loader === 'js').length} js + napi in vendor/`);
+  const payload = parsePayload(checkedSlice(buf, section.rawOffset, section.rawSize, '.bun section'));
+  const offsets = parseOffsets(payload);
+  return { section, payload, offsets };
 }
 
-main();
+export function readCompiledProgram(payload, offsets) {
+  if (!(offsets.flags & (1 << 14))) die('Executable does not contain a Bun AOT program');
+  const { modules_offset: table, modules_size: size, flags } = offsets;
+  checkedSlice(payload, table, size, 'modules table');
+  if (size % MODULE_RECORD_SIZE) die('Invalid AOT modules table size');
+  let at = table + size;
+  if (flags & 32) at += size / MODULE_RECORD_SIZE * 4;
+  if (flags & 64) { checkedSlice(payload, at, 4, 'AOT module index'); at += 4 + payload.readUInt32LE(at) * 12; }
+  if (flags & 128) at += 8;
+  if (flags & 256) at += 4;
+  if (flags & 512) at += 8;
+  if (flags & 2048) { checkedSlice(payload, at, 12, 'AOT exports'); at += 12 + payload.readUInt32LE(at + 8) * 4; }
+  if (flags & 4096) at += 8;
+  const record = checkedSlice(payload, at, 16, 'compiled-program record');
+  const image = checkedSlice(payload, record.readUInt32LE(0), record.readUInt32LE(4), 'compiled image');
+  if (image.length < 80 || image.toString('ascii', 0, 8) !== 'BUNAOT01') die('Invalid Bun AOT image');
+  if (readU64LE(image, 32, 'AOT image size') !== image.length) die('AOT image size mismatch');
+  return { image, record };
+}
+
+export function readCompiledImage(payload, offsets) { return readCompiledProgram(payload, offsets).image; }

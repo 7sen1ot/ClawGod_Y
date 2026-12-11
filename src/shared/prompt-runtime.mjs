@@ -126,7 +126,7 @@ function cleanPromptIdentity(text, options) {
     }
     if (!syntax.trim()) { paragraph = true; return line; }
     if (fence || /^(?: {4}|\t)|^\s*(?:>|["'“‘«「『`])/.test(syntax)) { paragraph = false; return line; }
-    if (/^ {0,3}#{1,6}\s|^(?:Summary:|<\/?summary>)\s*$/.test(syntax)) { paragraph = true; return line; }
+    if (/^ {0,3}#{1,6}\s|^(?:Summary:|<\/?summary>|<\/system-reminder>)\s*$/.test(syntax)) { paragraph = true; return line; }
     const atStart = paragraph;
     paragraph = false;
     if (!atStart) return line;
@@ -226,7 +226,7 @@ function cleanSummaryMessages(messages, options) {
 }
 
 const DEFAULT_BEHAVIOR_SECTIONS = new Set([
-  'intro', 'tone', 'doing_tasks', 'actions', 'communication', 'pronouns',
+  'intro', 'system', 'bare', 'tone', 'doing_tasks', 'actions', 'communication', 'pronouns',
   'action_caution', 'task_continuity', 'fable_identity', 'llm_rnd_capabilities',
   'brief', 'focus_mode', 'act_dont_rederive', 'delivering_work_max', 'overcorrection',
   'subagent_steer_delegation', 'opus5_reduced_delegation', 'original_games',

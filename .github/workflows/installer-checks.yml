@@ -1,4 +1,4 @@
-name: Installer and proxy checks
+name: AOT runtime and proxy checks
 
 on:
   workflow_call:
@@ -14,69 +14,26 @@ permissions:
   contents: read
 
 jobs:
+  runtime:
+    if: inputs.installer_checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: .bun-version
+      - run: bun install
+      - run: bun run check
+      - run: bun test --timeout 120000 ./src/tests ./.github/scripts
+      - run: bun build.js --release v0.0.0-ci
+      - run: bun build.js --check
   proxy:
     if: inputs.proxy_checks && !inputs.installer_checks
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 5
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-26, windows-latest]
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version-file: .bun-version
       - run: bun run test:proxy
-      - name: Check prompt transport through the proxy
-        run: bun test --timeout 120000 ./src/tests/prompt-request.integration.test.mjs
-
-  lifecycle:
-    if: inputs.installer_checks
-    name: Installer lifecycle (${{ matrix.os }}, Bun ${{ matrix.minimum && 'minimum' || 'pinned' }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-          - os: macos-26
-          - os: windows-latest
-          - os: ubuntu-latest
-            minimum: true
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - name: Resolve Bun version
-        id: bun
-        shell: bash
-        env:
-          MINIMUM: ${{ matrix.minimum || false }}
-        run: |
-          if [ "$MINIMUM" = true ]; then
-            version=$(node -p "require('./package.json').engines.bun.replace(/^>=/, '')")
-          else
-            version=$(cat .bun-version)
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: ${{ steps.bun.outputs.version }}
-      - name: Check source fixtures for startup and text assets
-        if: '!matrix.minimum'
-        shell: bash
-        run: |
-          bun test --timeout 120000 ./src/tests/startup-check.test.mjs
-          bun test --timeout 120000 ./src/tests/post-process.test.mjs
-      - name: Check proxy and prompt transport
-        if: '!matrix.minimum && inputs.proxy_checks'
-        shell: bash
-        run: |
-          bun run test:proxy
-          bun test --timeout 120000 ./src/tests/prompt-request.integration.test.mjs
-      - name: Check the renderer shim under Bun on Unix
-        if: runner.os != 'Windows' && !matrix.minimum
-        run: bun test --timeout 120000 ./src/tests/bun-ant-shim.test.mjs
-      - run: bun run test:installer
-      - name: Check release archive packaging
-        run: |
-          bun build.js --release v0.0.0-ci

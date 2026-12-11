@@ -2,7 +2,24 @@ import { runInNewContext } from 'node:vm';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parse } from '../shared/acorn.mjs';
-import { AST_HELPERS, applyAstEdits, walk } from '../shared/ast-helpers.mjs';
+
+function walk(node, visit, parent) {
+  if (!node || typeof node.type !== 'string' || visit(node, parent) === false) return;
+  for (const child of Object.values(node)) {
+    if (Array.isArray(child)) for (const item of child) walk(item, visit, node);
+    else if (child && typeof child === 'object') walk(child, visit, node);
+  }
+}
+
+function applyEdits(source, edits) {
+  let result = '', cursor = 0;
+  for (const edit of edits.sort((left, right) => left.start - right.start)) {
+    if (edit.start < cursor) throw new Error('Overlapping fixture edits');
+    result += source.slice(cursor, edit.start) + edit.replacement;
+    cursor = edit.end;
+  }
+  return result + source.slice(cursor);
+}
 
 // Preserve the existing synchronous dependency mocks while production uses ESM.
 // Real module loading is covered by the lifecycle and compiled-runtime fixtures.
@@ -10,7 +27,7 @@ export function runRuntimeFixture(source, sandbox) {
   const edits = [];
   const insideFunction = new WeakSet();
   walk(parse(source, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true }), (node, parent) => {
-    if (AST_HELPERS.functionNode(node) || insideFunction.has(parent)) insideFunction.add(node);
+    if (['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node.type) || insideFunction.has(parent)) insideFunction.add(node);
     if (node.type === 'ImportDeclaration') {
       const specifiers = node.specifiers.map(item => item.type === 'ImportNamespaceSpecifier' ? null
         : `${item.type === 'ImportDefaultSpecifier' ? 'default' : item.imported.name}: ${item.local.name}`);
@@ -35,5 +52,5 @@ export function runRuntimeFixture(source, sandbox) {
     if (node.type === 'MetaProperty') edits.push({ start: node.start, end: node.end, replacement: '__moduleMeta' });
   });
   sandbox.__moduleMeta ??= { url: pathToFileURL(join(sandbox.__dirname || '.', 'cli.mjs')).href, main: false };
-  return runInNewContext(applyAstEdits(source, edits), sandbox);
+  return runInNewContext(applyEdits(source, edits), sandbox);
 }
