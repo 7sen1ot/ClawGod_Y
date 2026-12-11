@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { promisify } from 'node:util';
-import { installAotRuntime, prepareAotPlugin } from '../shared/aot-runtime.mjs';
+import { installAotRuntime, prepareAotPlugin } from '../src/runtime/aot-runtime.mjs';
 
 test('AOT normalizes loaded compact summaries before parsing reaches the engine without editing history', () => {
   const root = mkdtempSync(join(tmpdir(), 'clawgod aot summary-')), config = join(root, 'config'), state = join(root, 'state');

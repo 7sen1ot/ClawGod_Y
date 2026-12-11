@@ -82,7 +82,7 @@ export function uninstallRuntime() {
 
 export function installRuntime(version) {
   if (!/^(?:latest|stable|\d+\.\d+\.\d+)$/.test(version)) throw new Error('Usage: install-runtime.mjs [latest|stable|<version>|--uninstall]');
-  const runtimeVersion = JSON.parse(readFileSync(join(sourceDir, 'runtime-version.json'), 'utf8'));
+  const runtimeVersion = JSON.parse(readFileSync(join(sourceDir, '../runtime/runtime-version.json'), 'utf8'));
   if (typeof runtimeVersion.bun !== 'string') throw new Error('Runtime metadata is incomplete. Build or extract clawgod-runtime.tar.gz before installing.');
   if (!Bun.semver.satisfies(Bun.version, runtimeVersion.bun)) throw new Error(`Bun ${runtimeVersion.bun} is required (found ${Bun.version}). Run bun upgrade.`);
   if (!['win32', 'darwin', 'linux'].includes(process.platform) || !['x64', 'arm64'].includes(process.arch)) throw new Error('Unsupported platform');
@@ -155,6 +155,6 @@ if (import.meta.main) {
     const args = process.argv.slice(2);
     if (args.length > 1) throw new Error('Expected one upstream version or --uninstall');
     if (args[0] === '--uninstall') uninstallRuntime();
-    else installRuntime(args[0] || JSON.parse(readFileSync(join(sourceDir, 'runtime-version.json'), 'utf8')).upstreamVersion);
+    else installRuntime(args[0] || JSON.parse(readFileSync(join(sourceDir, '../runtime/runtime-version.json'), 'utf8')).upstreamVersion);
   } catch (error) { console.error(`[clawgod] ${error.message}`); process.exitCode = 1; }
 }

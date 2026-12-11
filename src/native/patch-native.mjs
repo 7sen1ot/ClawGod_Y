@@ -9,7 +9,7 @@ if (!input || !output || extra.length || resolve(input) === resolve(output)) {
   throw new Error('Usage: bun patch.mjs <original-AOT-executable> <output-executable> (distinct paths)');
 }
 const { binary, version } = patchAotIdentities(readFileSync(input));
-const runtime = join(dirname(fileURLToPath(import.meta.url)), 'aot-runtime.mjs');
+const runtime = join(dirname(fileURLToPath(import.meta.url)), '../runtime/aot-runtime.mjs');
 writeFileSync(output, enableAotPreload(binary, runtime), { mode: 0o755, flag: 'wx' });
 if (process.platform === 'darwin') {
   const result = spawnSync('/usr/bin/codesign', ['--force', '--sign', '-', '--preserve-metadata=entitlements', output], { stdio: 'inherit' });

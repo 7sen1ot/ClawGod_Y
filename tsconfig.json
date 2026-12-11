@@ -12,9 +12,9 @@
     ]
   },
   "files": [
-    "src/shared/aot-patches.mjs",
-    "src/shared/aot-runtime.mjs",
-    "src/shared/openai-proxy.mjs",
-    "src/ci/tui-smoke.mjs"
+    "src/native/aot-patches.mjs",
+    "src/runtime/aot-runtime.mjs",
+    "src/providers/openai-proxy.mjs",
+    "tests/compat/tui-smoke.mjs"
   ]
 }

@@ -1,7 +1,7 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
-import { patchAotIdentities, enableAotPreload } from '../shared/aot-patches.mjs';
-import { readNativeExecutable, readCompiledImage } from '../shared/extract-natives.mjs';
+import { patchAotIdentities, enableAotPreload } from '../src/native/aot-patches.mjs';
+import { readNativeExecutable, readCompiledImage } from '../src/native/executable.mjs';
 
 function fixture(positionIndependent = true) {
   const image = Buffer.alloc(8192);

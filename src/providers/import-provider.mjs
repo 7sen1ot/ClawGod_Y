@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { defaultProviderConfig, resolveProviderConfig, readJsonConfig, detectGrokKey } from './runtime-helpers.mjs';
+import { defaultProviderConfig, resolveProviderConfig, readJsonConfig, detectGrokKey } from './config.mjs';
 
 const configFile = join(homedir(), '.clawgod', 'provider.json');
 

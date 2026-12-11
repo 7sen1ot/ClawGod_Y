@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { applyRuntimeSettings, sessionEntries } from './runtime-files.mjs';
+import { applyRuntimeSettings, sessionEntries } from './settings.mjs';
 import { cleanSummaryContent, finalizeSystemRequest, validateExtraBody } from './prompt-runtime.mjs';
 
 export function installAotRuntime({ assembly, configDir, stateDir } = {}) {
@@ -166,7 +166,7 @@ export function prepareAotPlugin(assembly, stateDir) {
   fs.mkdirSync(path.join(root, '.claude-plugin'), { recursive: true }); fs.mkdirSync(hooks, { recursive: true });
   fs.writeFileSync(path.join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'clawgod-native', version: '1.0.0' }));
   fs.writeFileSync(path.join(hooks, 'hooks.json'), JSON.stringify({ modules: ['./aot-hooks.mjs'] }));
-  for (const name of ['aot-hooks.mjs', 'prompt-runtime.mjs', 'runtime-files.mjs']) fs.copyFileSync(new URL(name, import.meta.url), path.join(hooks, name));
+  for (const name of ['aot-hooks.mjs', 'prompt-runtime.mjs', 'settings.mjs']) fs.copyFileSync(new URL(name, import.meta.url), path.join(hooks, name));
   fs.writeFileSync(path.join(hooks, 'assembly.mjs'), 'export default ' + JSON.stringify(assembly) + ';\n');
   // Keep --append-system-prompt; only the custom base is replaced by the
   // application rules, as in the source backend's selectApplicationPrompt.

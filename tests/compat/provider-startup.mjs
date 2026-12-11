@@ -22,4 +22,4 @@ if (process.argv[2] === 'seed') {
   }
   assert.match(fs.readFileSync(logs[0], 'utf8'), /^\d+\.\d+\.\d+[^\r\n]*\(ClawGod_Y\)\s*$/m);
   console.log('Installed ClawGod_Y version check passed with configured provider; settings preserved');
-} else throw new Error('Usage: provider-startup-fixture.mjs seed|verify [installer logs...]');
+} else throw new Error('Usage: provider-startup.mjs seed|verify [installer logs...]');

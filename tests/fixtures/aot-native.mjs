@@ -1,15 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { enableAotPreload, patchAotIdentities } from '../shared/aot-patches.mjs';
+import { enableAotPreload, patchAotIdentities } from '../../src/native/aot-patches.mjs';
+import { readRuntimeSource } from '../../scripts/runtime-sources.mjs';
 
 const original = process.argv[2];
-if (!original) throw new Error('Usage: bun src/tests/aot-native.fixture.mjs <original-native-executable>');
+if (!original) throw new Error('Usage: bun tests/fixtures/aot-native.mjs <original-native-executable>');
 const root = mkdtempSync(join(tmpdir(), 'clawgod native 中文-')), runtime = join(root, 'runtime space');
-const shared = fileURLToPath(new URL('../shared', import.meta.url));
 const userText = 'USER_DATA_UNCHANGED: Claude Code. 保留用户原文。';
 const prompt = ('Native application rules. 原生提示词。\n' + 'Long prompt support. '.repeat(400)).trim();
 
@@ -106,8 +105,8 @@ async function capture(binary, name, expectedPrompt, bare, extra = [], userInput
 
 try {
   mkdirSync(runtime);
-  for (const name of ['aot-runtime.mjs', 'aot-hooks.mjs', 'cli.mjs', 'runtime-files.mjs', 'runtime-helpers.mjs', 'prompt-runtime.mjs',
-    'openai-proxy.mjs']) copyFileSync(join(shared, name), join(runtime, name));
+  for (const name of ['aot-runtime.mjs', 'aot-hooks.mjs', 'cli.mjs', 'settings.mjs', 'runtime-helpers.mjs', 'prompt-runtime.mjs',
+    'openai-proxy.mjs']) writeFileSync(join(runtime, name), readRuntimeSource(name));
   writeFileSync(join(runtime, 'system-prompt.md'), prompt);
   const output = join(root, process.platform === 'win32' ? 'claude.patched.exe' : 'claude.patched');
   writeFileSync(output, enableAotPreload(patchAotIdentities(readFileSync(resolve(original))).binary, join(runtime, 'aot-runtime.mjs')), { mode: 0o755, flag: 'wx' });

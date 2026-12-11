@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'bun:test';
-import * as proxyModule from '../shared/openai-proxy.mjs';
+import * as proxyModule from '../src/providers/openai-proxy.mjs';
 
 const { startProxy } = proxyModule;
 

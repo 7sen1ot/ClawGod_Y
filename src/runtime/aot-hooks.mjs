@@ -1,6 +1,6 @@
 import assembly from './assembly.mjs';
 import { brandApplicationText, cleanSummaryContent, filterDefaultPromptSections, prepareIdentityTemplate, rewritePromptAssembly } from './prompt-runtime.mjs';
-import { applyRuntimeSettings } from './runtime-files.mjs';
+import { applyRuntimeSettings } from './settings.mjs';
 
 // This module runs in the native plugin sandbox, before prompt cache keys are
 // computed. Keep application rules in the session half of the prompt cache.

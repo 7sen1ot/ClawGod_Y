@@ -1,9 +1,9 @@
-import { runRuntimeFixture } from './runtime-sandbox.fixture.mjs';
+import { runRuntimeFixture } from './fixtures/runtime-sandbox.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'bun:test';
 
-const source = readFileSync(new URL('../shared/openai-proxy.mjs', import.meta.url), 'utf8');
+const source = readFileSync(new URL('../src/providers/openai-proxy.mjs', import.meta.url), 'utf8');
 const success = (extra = {}) => ({ id: 'chat-fixture', model: 'upstream-model', choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 123, completion_tokens: 7 }, ...extra });
 const jsonResponse = (body = success(), options) => new Response(JSON.stringify(body), options);
 const chunk = (delta = {}, finish_reason = null) => ({ id: 'chat-fixture', choices: [{ index: 0, delta, finish_reason }] });

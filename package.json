@@ -6,13 +6,13 @@
     "bun": ">=1.4.3"
   },
   "scripts": {
-    "build": "bun build.js",
-    "build:check": "bun build.js --check",
-    "test": "bun test --timeout 120000 ./src/tests ./.github/scripts",
-    "test:unit": "bun test --timeout 120000 ./src/tests",
-    "test:installer": "bun test --timeout 120000 src/tests/npm-fetch.test.mjs src/tests/aot-patches.test.mjs src/tests/aot-runtime.test.mjs",
-    "test:proxy": "bun test --timeout 120000 src/tests/openai-proxy.test.mjs src/tests/openai-proxy.integration.test.mjs",
-    "check": "tsc --noEmit && biome lint src/shared src/ci build.js"
+    "build": "bun scripts/build.mjs",
+    "build:check": "bun scripts/build.mjs --check",
+    "test": "bun test --timeout 120000 ./tests",
+    "test:unit": "bun test --timeout 120000 tests/aot-patches.test.mjs tests/aot-runtime.test.mjs tests/npm-fetch.test.mjs tests/openai-proxy.test.mjs tests/openai-proxy.integration.test.mjs tests/prompt-assembly.test.mjs",
+    "test:installer": "bun test --timeout 120000 tests/npm-fetch.test.mjs tests/aot-patches.test.mjs tests/aot-runtime.test.mjs",
+    "test:proxy": "bun test --timeout 120000 tests/openai-proxy.test.mjs tests/openai-proxy.integration.test.mjs",
+    "check": "tsc --noEmit && biome lint src tests/compat scripts"
   },
   "type": "module",
   "devDependencies": {

@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.bun-version', 'build.js', 'package.json', 'tsconfig.json', 'biome.json', 'src/**', '!src/README.md', '.github/**']
+    paths: ['.bun-version', 'package.json', 'tsconfig.json', 'biome.json', 'src/**', 'scripts/**', 'installers/**', 'tests/**', 'vendor/**', '.github/**']
   pull_request:
-    paths: ['.bun-version', 'build.js', 'package.json', 'tsconfig.json', 'biome.json', 'src/**', '!src/README.md', '.github/**']
+    paths: ['.bun-version', 'package.json', 'tsconfig.json', 'biome.json', 'src/**', 'scripts/**', 'installers/**', 'tests/**', 'vendor/**', '.github/**']
 
 permissions:
   contents: read
@@ -33,7 +33,7 @@ jobs:
           bun-version-file: .bun-version
       - run: bun install
       - run: bun run build
-      - run: bun src/ci/provider-startup-fixture.mjs seed
+      - run: bun tests/compat/provider-startup.mjs seed
       - name: Install native AOT runtime
         shell: bash
         run: |
@@ -41,7 +41,7 @@ jobs:
           mkdir -p dist/runtime
           tar -xzf dist/clawgod-runtime.tar.gz -C dist/runtime
           bun dist/runtime/install-runtime.mjs
-          bun src/ci/provider-startup-fixture.mjs verify
+          bun tests/compat/provider-startup.mjs verify
       - name: Check the native terminal
         shell: bash
         run: |
@@ -49,7 +49,7 @@ jobs:
           native="$HOME/.clawgod/clawgod.native"
           if [[ "$RUNNER_OS" == Windows ]]; then native="$native.exe"; fi
           version=$(cat "$HOME/.clawgod/.upstream-version")
-          node src/ci/tui-smoke.mjs --cli "$native" --version "$version" --output "$RUNNER_TEMP/clawgod-tui"
+          node tests/compat/tui-smoke.mjs --cli "$native" --version "$version" --output "$RUNNER_TEMP/clawgod-tui"
       - name: Uninstall and preserve configuration
         shell: bash
         run: |
@@ -69,7 +69,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          version=$(node -p "require('./src/shared/runtime-version.json').upstreamVersion")
+          version=$(node -p "require('./src/runtime/runtime-version.json').upstreamVersion")
           tmp=$(mktemp -d)
           cd "$tmp"
           cat > claude-version.json <<EOF

@@ -3,24 +3,24 @@ import { readFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { runtimeEnv } from './runtime-files.mjs';
-import { defaultProviderConfig as defaultConfig, resolveProviderConfig, readJsonConfig, detectGrokKey } from './runtime-helpers.mjs';
+import { runtimeEnv } from './settings.mjs';
+import { defaultProviderConfig as defaultConfig, resolveProviderConfig, readJsonConfig, detectGrokKey } from '../providers/config.mjs';
 
 const runtimeDir = process.env.CLAWGOD_RUNTIME_DIR || dirname(fileURLToPath(import.meta.url));
 process.env.CLAWGOD_RUNTIME_DIR = runtimeDir;
 const clawgodDir = join(homedir(), '.clawgod');
 if (process.argv[2] === 'import') {
-  try { await (await import('./import.mjs')).runImport(process.argv.slice(3)); }
+  try { await (await import('../providers/import-provider.mjs')).runImport(process.argv.slice(3)); }
   catch (error) { console.error('[clawgod] ' + error.message); process.exit(1); }
   process.exit(0);
 }
 if (process.argv.length === 3 && process.argv[2] === '--uninstall') {
-  await (await import('./install-runtime.mjs')).uninstallRuntime();
+  await (await import('../installer/install-runtime.mjs')).uninstallRuntime();
   process.exit(0);
 }
 if (['update', 'upgrade'].includes(process.argv[2])) {
   if (process.argv.length > 4) throw new Error('Usage: clawgod update [latest|stable|version]');
-  (await import('./install-runtime.mjs')).installRuntime(process.argv[3] || 'latest');
+  (await import('../installer/install-runtime.mjs')).installRuntime(process.argv[3] || 'latest');
   process.exit(0);
 }
 if (!globalThis.__clawgodNativeRuntime) throw new Error('[clawgod] Use the clawgod launcher to run the native AOT executable.');
@@ -53,7 +53,7 @@ if (resolved.useProxy) {
     else throw new Error('[clawgod] openai-chat requires an explicit baseURL, for example https://example.com/v1');
   }
   if (_proxyKey) {
-    const { startProxy } = await import('./openai-proxy.mjs');
+    const { startProxy } = await import('../providers/openai-proxy.mjs');
     const _proxy = startProxy({
       apiKey: _proxyKey,
       baseURL: resolved.baseURL,

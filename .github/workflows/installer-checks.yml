@@ -25,9 +25,9 @@ jobs:
           bun-version-file: .bun-version
       - run: bun install
       - run: bun run check
-      - run: bun test --timeout 120000 ./src/tests ./.github/scripts
-      - run: bun build.js --release v0.0.0-ci
-      - run: bun build.js --check
+      - run: bun run test
+      - run: bun scripts/build.mjs --release v0.0.0-ci
+      - run: bun run build:check --release v0.0.0-ci
   proxy:
     if: inputs.proxy_checks && !inputs.installer_checks
     runs-on: ubuntu-latest

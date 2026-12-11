@@ -1,7 +1,7 @@
 import { runInNewContext } from 'node:vm';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parse } from '../shared/acorn.mjs';
+import { parse } from '../../vendor/acorn.mjs';
 
 function walk(node, visit, parent) {
   if (!node || typeof node.type !== 'string' || visit(node, parent) === false) return;
