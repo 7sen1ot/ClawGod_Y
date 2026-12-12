@@ -76,7 +76,7 @@ test('AOT updates native identity and version lengths and cached hashes without 
     const prompt = image.toString('utf16le', 1024, 1024 + image.readUInt32LE(600) * 2);
     assert.equal(prompt, policy.slice(caution.length), 'the built-in caution section goes and the instructions after it stay');
     assert.equal(image.toString('latin1', 1024 + 5000, 1024 + 5000 + (image.readUInt32LE(608) & 127)), '2.1.341 (ClawGod_Y)');
-    const identity = "You are an agent, built on Anthropic's Claude Agent SDK.";
+    const identity = 'You are an agent.';
     assert.equal(positionIndependent ? image.readUInt32LE(624) & 255 : image.readUInt32LE(628), identity.length);
     assert.equal(image.toString('latin1', 1024 + 5100, 1024 + 5100 + identity.length), identity);
     const hash = Number(Bun.hash.rapidhash(Buffer.from(identity, 'latin1')) & 0xffffffn);

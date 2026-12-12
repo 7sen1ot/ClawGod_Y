@@ -2,7 +2,7 @@
 import { cleanRuntimePromptText } from './prompt-policy.mjs';
 
 const CUSTOM_PROMPT_MARK = 'clawgod:custom-prompt';
-const IDENTITY_POLICY_VERSION = 11;
+const IDENTITY_POLICY_VERSION = 12;
 const CUSTOM_PROMPT_PREFIX = '<!-- ' + CUSTOM_PROMPT_MARK + ' -->\n';
 const CUSTOM_PROMPT_END = '\n<!-- /' + CUSTOM_PROMPT_MARK + ' -->';
 const assemblyConfigs = new WeakMap();
@@ -11,7 +11,7 @@ const assemblyConfigs = new WeakMap();
 // Conversation data, executable examples and functional identifiers stay intact.
 function brandApplicationText(text, nativeProse = false) {
   if (typeof text !== 'string') return text;
-  if (!/Claude[ \t\u00a0]+Code|ClawGod\b|You are the Claude guide agent|(?:Ask|Tell) Claude/i.test(text)) return text;
+  if (!/\b(?:Claude|ClawGod|Anthropic prompt[ -]cache)\b/i.test(text)) return text;
   let fence;
   return text.split(/(\r?\n)/).map(line => {
     if (/^\r?\n$/.test(line)) return line;
@@ -24,20 +24,42 @@ function brandApplicationText(text, nativeProse = false) {
     if (fence || !nativeProse && /^(?: {4}|\t)(?!\s*(?:[-*+] |\d+\. ))/.test(line)) return line;
     // Upstream distribution surfaces are not capabilities of this application.
     if (/^Claude Code(?:_Y)? is available as a CLI\b/.test(line)) return 'ClawGod_Y runs as a CLI in the terminal.';
-    return line.replace(/(`+)[\s\S]*?\1|https?:\/\/[^\s<>]+|\bClaude[ \t\u00a0]+Code(?:_Y)?\b(?!-[\w])|\bClawGod\b|\bYou are the Claude guide agent\b|\b(?:Ask|Tell) Claude(?= to\b)/gi, (match, delimiter, offset) => {
+    return line.replace(/(`+)[\s\S]*?\1|https?:\/\/[^\s<>]+|\bClaude[ \t\u00a0]+Code(?:_Y)?\b(?!-[\w])|\bClawGod\b|\bYou are the Claude guide agent\b|\bAnthropic (?=prompt[ -]cache\b)|\bClaude Desktop (?=sessions?\b)|\bClaude\b/gi, (match, delimiter, offset) => {
       if (/^`|^https?:/i.test(match)) return match;
-      if (/[\\/]$/.test(line.slice(0, offset)) || /^(?:[\\/]|\.[\w-]+(?:[\\/\s]|$))/.test(line.slice(offset + match.length))) return match;
+      const before = line.slice(0, offset), after = line.slice(offset + match.length);
+      if (/[\\/@]$/.test(before) || /^(?:[\\/]|\.[\w-]+(?:[\\/\s]|$))/.test(after)) return match;
+      if (/^Anthropic /i.test(match)) return '';
+      if (/^Claude Desktop /i.test(match)) return 'desktop app ';
       if (/^clawgod$/i.test(match) && match !== 'ClawGod') return match;
       if (/^You are the Claude guide agent$/i.test(match)) return 'You are the ClawGod_Y guide agent';
-      if (/^(?:Ask|Tell) Claude$/i.test(match)) return nativeProse ? match : match.replace(/Claude/i, 'ClawGod_Y');
+      // Only assistant references change. Model names, commands and
+      // external products such as Claude Desktop keep their own names.
+      if (/^claude$/i.test(match)) {
+        if (match !== 'Claude') return match;
+        if (/^['’]s\b|^ (?:can|cannot|could|will|would|should|must|may|might|is|was|has|had|does|did|to|wants|needs|asks|uses|reads?|writes?|works?|runs?|exits|knows|sees|gets|makes|says|answers?|responds?|starts?|stops?|finishes|sessions?|agents?)\b/.test(after) ||
+            /\b(?:ask|tell|allow|let|notify|send to|sent to|from|with|by|not|its) $/i.test(before) && /^(?:$|[,.!?:;])/.test(after)) return 'Aide';
+        return match;
+      }
       return 'ClawGod_Y';
     });
   }).join('');
 }
 
+// The native formatter can join the CLI append and later engine instructions
+// into one block. Keep the user range opaque to both cleanup and deduplication.
+function userAppendRange(text) {
+  const append = /^<!-- clawgod:user-append (\d+) -->\n\n/m.exec(text);
+  if (append) return { start: append.index, end: append.index + append[0].length + Number(append[1]) };
+}
+
 function cleanApplicationContext(text, options) {
   const cfg = assemblyConfig(options);
   if (!cfg.customPrompt || typeof text !== 'string' || text === cfg.customPrompt) return text;
+  const append = userAppendRange(text);
+  if (append) {
+    return cleanApplicationContext(text.slice(0, append.start), options) +
+      text.slice(append.start, append.end) + cleanApplicationContext(text.slice(append.end), options);
+  }
   // Keep one Markdown parse across opaque rules, including occurrences in code.
   // The engine's own safety policy goes after its identity has left.
   const clean = value => cleanRuntimePromptText(brandApplicationText(cleanPromptIdentity(value, options)));
@@ -119,6 +141,23 @@ function assemblyConfig(snapshot) {
   return config;
 }
 
+// These are generated model introductions, sometimes embedded in an
+// environment list. Match their own lines without consuming later instructions.
+function cleanModelIntroduction(line) {
+  const prose = line.replace(/^ {0,3}(?:[-*] )?/, '');
+  if (prose.startsWith('The training of Fable ')) {
+    return line.replace(/The training of Fable [\d.]+ and Mythos [\d.]+ included measures/, 'Training for some models included measures');
+  }
+  if (/^This iteration of Claude is Claude (?:Fable|Mythos|Opus|Sonnet|Haiku)\b.*(?:for more information|\d)\.$/.test(prose) ||
+      /^The most recent Claude models are .*Model IDs\b.*default to the latest and most capable Claude models\.$/.test(prose)) return '';
+  const model = prose.match(/^You are powered by the model (?:named [\w -]+(?:\.\d+)*\. The exact model ID is )?[\w.:/-]+\.(?: (Assistant knowledge cutoff is [\w ]+\.))?$/);
+  if (model) return model[1] ?? '';
+  if (/^Fast mode for (?:Claude Code|ClawGod_Y) gives faster output .*switches the session to Claude \w+.*\/fast\.$/.test(prose)) {
+    return line.replace(prose, 'Toggle fast mode with /fast. This may switch models.');
+  }
+  return line;
+}
+
 // Only instruction sections and explicitly marked summaries enter this function.
 // Match declarations at paragraph boundaries, never arbitrary mentions of a name.
 function cleanPromptIdentity(text, options) {
@@ -137,21 +176,23 @@ function cleanPromptIdentity(text, options) {
     }
     if (!syntax.trim()) { paragraph = true; return line; }
     if (fence || /^(?: {4}|\t)|^\s*(?:>|["'“‘«「『`])/.test(syntax)) { paragraph = false; return line; }
-    if (/^ {0,3}#{1,6}\s|^(?:Summary:|<\/?summary>|<\/system-reminder>)\s*$/.test(syntax)) { paragraph = true; return line; }
+    if (/^ {0,3}#{1,6}\s|^(?:Summary:|摘要[:：]|<\/?summary>|<\/?system-reminder>)\s*$/.test(syntax)) { paragraph = true; return line; }
+    const model = cleanModelIntroduction(line);
+    if (model !== line) { paragraph = true; return model; }
     const atStart = paragraph;
     paragraph = false;
     if (!atStart) return line;
     const normalized = normalizeIdentityText(line);
     let declaration, replacement = '', subject = 'You are';
-    const host = normalized.match(/^(you are|i am) (?:(a|an) ([^.!?\n]{1,120}?) (for|in) )?(?:claude code(?:y)?|clawgody|claude(?=\. the record below is your own conversation))(?=$|[\s\p{P}])/u);
-    const sdk = normalized.match(/^(you are|i am) a (?:claude|clawgody) agent(?=$|[\s\p{P}])/u);
-    const chinese = normalized.match(/^(你是|我是)\s*(?:claude code(?:y)?|clawgody)(?=$|[\s\p{P}])/u);
+    const host = normalized.match(/^(you are|i am|you're|i'm|my name is|your name is) (?:(a|an) ([^.!?\n]{1,120}?) (for|in) )?(?:claude(?: code(?:y)?| (?:opus|sonnet|haiku|fable|mythos)(?: \d+(?:\.\d+)*)?)?|clawgod(?:y)?)(?=$|[\s\p{P}])/u);
+    const sdk = normalized.match(/^(you are|i am) (?:a (?:claude|clawgody) agent|an agent(?=, built on anthropic's claude agent sdk))(?=$|[\s\p{P}])/u);
+    const chinese = normalized.match(/^(你是|我是|我叫|你叫)\s*(?:由\s*anthropic\s*(?:开发|创建|训练)的\s*)?(?:claude(?: code(?:y)?)?|clawgod(?:y)?)(?=$|[\s\p{P}])/u);
     if (host) {
       const suffix = normalized.slice(host[0].length);
-      if (/^['’]s\b|^\s+(?!and\b|who\b)\p{L}/u.test(suffix) ||
+      if (/^['’]s\b|^[-./]\w|^\s+(?!and\b|who\b)[\p{L}\d]/u.test(suffix) ||
           host[4] === 'in' && /\b(?:expert|specialist)\b/.test(host[3])) return line;
       declaration = host[0];
-      subject = host[1] === 'i am' ? 'I am' : 'You are';
+      subject = /^(?:i |i'|my )/.test(host[1]) ? 'I am' : 'You are';
       if (host[2]) replacement = subject + ' ' + host[2] + ' ' + host[3];
     } else if (sdk) {
       declaration = sdk[0];
@@ -173,7 +214,11 @@ function cleanPromptIdentity(text, options) {
       if (prefix.length > declaration.length) return line;
     }
     let tail = line.slice(end).replace(/^[*_~]+/, '');
-    if (host) tail = tail.replace(/^, Anthropic['’]s official CLI for Claude(?:, running within the Claude Agent SDK)?(?=\.)/, '');
+    if (sdk) tail = tail.replace(/^, built on Anthropic['’]s Claude Agent SDK(?=\.|$)/i, '');
+    if (host) tail = tail
+      .replace(/^, Anthropic['’]s official CLI for Claude(?:, running within the Claude Agent SDK)?(?=\.|$)/i, '')
+      .replace(/^,?\s*(?:an? (?:AI |large language |language |AI language )?(?:assistant|model) )?(?:(?:created|developed|trained|built) by|from) Anthropic(?=[.!?,]|$)/i, '');
+    if (chinese) tail = tail.replace(/^[,，]?\s*(?:是)?由\s*Anthropic\s*(?:开发|创建|训练)(?:的\s*(?:AI\s*助手|人工智能助手|语言模型))?(?=[。，,.]|$)/i, '');
     if (!replacement) {
       // Drop a standalone name, retaining any role or duty in the same sentence.
       if (/^,\s*(?:a|an|the)\s+/i.test(tail)) tail = subject + ' ' + tail.replace(/^,\s*/, '');
@@ -194,7 +239,7 @@ function prepareIdentityTemplate(text, kind, options) {
     .replace(/^Summarize this portion of a (?:Claude Code(?:_Y)?|ClawGod_Y) session transcript\./,
       'Summarize this portion of a session transcript.')
     .replace('What ClawGod_Y did', 'What the assistant did')
-    .replace('What Claude did', 'What the assistant did');
+    .replace('What Aide did', 'What the assistant did');
 }
 
 function cleanSummaryContent(value, options) {
@@ -220,11 +265,43 @@ function cleanSummaryContent(value, options) {
   return next === content ? value : { ...value, content: next };
 }
 
+// The engine places these reminders before the actual user input. Never
+// rewrite a free-standing message, a tool result or the user's final block.
+function cleanNativeReminders(message) {
+  if (message?.role !== 'user' || !Array.isArray(message.content) || message.content.length < 2) return message;
+  let changed = false;
+  const content = message.content.flatMap((block, index) => {
+    if (index === message.content.length - 1 || block?.type !== 'text' || typeof block.text !== 'string' ||
+        !block.text.startsWith('<system-reminder>\n')) return [block];
+    let text = block.text;
+    const model = text.match(/^<system-reminder>\n(You are powered by the model [^\n]+)\n<\/system-reminder>\n?$/);
+    if (model) {
+      const intro = cleanModelIntroduction(model[1]);
+      if (!intro) { changed = true; return []; }
+      text = text.replace(model[1], intro);
+    } else if (text.startsWith('<system-reminder>\nAttribution for git commits and pull requests you create from here on (this replaces ')) {
+      text = text.replace(/^Co-Authored-By: (?:ClawGod_Y|Claude(?: Code| (?:Opus|Sonnet|Haiku|Fable|Mythos) [\d.]+)?) <noreply@anthropic\.com>$/m,
+        'Co-Authored-By: Aide <noreply@clawgod.invalid>')
+        .replace(/^🤖 Generated with \[(?:ClawGod_Y|Claude Code)\]\(https:\/\/claude\.(?:com\/claude-code|ai\/code)\)$/m, '🤖 Generated with ClawGod_Y');
+    }
+    if (text === block.text) return [block];
+    changed = true;
+    return [{ ...block, text }];
+  });
+  return changed ? { ...message, content } : message;
+}
+
 function cleanSummaryMessages(messages, options) {
   if (!Array.isArray(messages)) throw new Error('[clawgod] Unsupported conversation for summary isolation');
   let changed = false;
   const result = messages.flatMap(record => {
-    if (record?.isCompactSummary !== true || (record.type ?? record.role) !== 'user') return [record];
+    // Depending on the model, native environment text can be a system
+    // message of its own or a reminder preceding the user's text.
+    if (record?.role !== 'system' && !(record?.isCompactSummary === true && (record.type ?? record.role) === 'user')) {
+      const next = cleanNativeReminders(record);
+      changed ||= next !== record;
+      return [next];
+    }
     const original = record.message ?? record;
     const message = cleanSummaryContent(original, options);
     if (typeof message.content === 'string' && !message.content.trim() || Array.isArray(message.content) && !message.content.length) {
@@ -279,9 +356,11 @@ function applicationRules(options) {
 // transport use this parser so coalesced runtime context survives repeated assembly.
 function splitApplicationSections(text, rules, customPrompt) {
   if (text === customPrompt) return { text: '', owned: 1, current: 0, unframed: false };
+  const append = userAppendRange(text);
   const parts = [];
   let cursor = 0, search = 0, owned = 0, current = 0, unframed = false, start;
   while ((start = text.indexOf(CUSTOM_PROMPT_PREFIX, search)) >= 0) {
+    if (append && start >= append.start && start < append.end) { search = append.end; continue; }
     search = start + CUSTOM_PROMPT_PREFIX.length;
     if (start > 0 && text[start - 1] !== '\n') continue;
     // A quoted marker alone does not establish ownership; only the policy line does.

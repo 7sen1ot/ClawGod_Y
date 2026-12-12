@@ -424,14 +424,20 @@ function patchAotText(original, brandingOnly) {
     if (value === "You are a Claude agent, built on Anthropic's Claude Agent SDK.") {
       sdk++;
       if (!brandingOnly) next = identity(value);
-    } else if (/^You are (?:an? [a-z -]+? for )?Claude Code, Anthropic's official CLI for Claude[.,]/.test(value)) {
+    } else if (/^You are (?:an? [a-z -]+? for )?Claude Code[,.]/.test(value)) {
       next = brandingOnly ? brandApplicationText(value) : identity(value);
     } else if (/^\d+\.\d+\.\d+ \((?:Claude Code|ClawGod_Y)\)$/.test(value)) {
       if (version) fail('multiple native version labels');
       version = value.split(' ')[0]; next = value.replace('(Claude Code)', '(ClawGod_Y)');
-    } else if (!brandingOnly && value.startsWith('You are Claude. The record below is your own conversation')) {
+    } else if (!brandingOnly && /^(?:You are Claude[.,]|This iteration of Claude is Claude )/.test(value)) {
       next = identity(value);
-    } else if (value.includes('Claude Code')) {
+    } else if (/^Turn (?:on|off) Claude in Chrome$/.test(value)) {
+      next = value.replace('Claude in Chrome', 'Chrome support');
+    } else if (value.startsWith('Open in the Claude Desktop app instead of the terminal')) {
+      next = value.replace('Claude Desktop', 'desktop');
+    } else if (value === 'Set up a long-lived authentication token (requires Claude subscription)') {
+      next = value.replace('Claude subscription', 'a subscription');
+    } else if (value.includes('Claude') || value.includes('Anthropic prompt')) {
       // These instruction templates include embedded examples and escaped
       // characters. Only their headings, prose and comments carry the brand.
       if (/^(?:You are a status line setup agent for |## Hooks Configuration\n|\nDetect:\n|\n- Do not make up information )/.test(value)) {

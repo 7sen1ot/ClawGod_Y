@@ -7,7 +7,7 @@ test('opaque rules inside code do not reset Markdown parsing or expand replaceme
   const customPrompt = 'Rule: $& Claude Code';
   const example = ['\uE000', '```txt', customPrompt, 'You are Claude Code.', '```', 'Use `' + customPrompt + ' Claude Code`.'].join('\r\n');
   const context = example + '\n\n' + customPrompt + '\n\nAsk Claude to help.';
-  assert.equal(cleanApplicationContext(context, { customPrompt }), example + '\n\n' + customPrompt + '\n\nAsk ClawGod_Y to help.');
+  assert.equal(cleanApplicationContext(context, { customPrompt }), example + '\n\n' + customPrompt + '\n\nAsk Aide to help.');
 });
 
 test('fallback assembly preserves the native first block and inherited thread prefixes', () => {
@@ -43,6 +43,57 @@ test('branding handles mixed-case product names, indented items and repeated sum
   assert.equal(cleanSummaryMessages(result, options), result);
 });
 
+test('legacy assistant names and vendor introductions leave summary facts and quotations intact', () => {
+  const options = { customPrompt: 'You are Aide. Application: ClawGod_Y.' };
+  for (const intro of [
+    'You are Claude, an AI assistant created by Anthropic.', 'I’m Claude.', 'I am Claude Sonnet 4.6.',
+    '我是 Claude，由 Anthropic 开发的 AI 助手。', '你是由 Anthropic 训练的 Claude。', 'I am ClawGod.',
+  ]) {
+    const user = { role: 'user', content: intro };
+    const summary = { ...user, isCompactSummary: true, content: 'Summary:\n' + intro + ' Keep port 8080.' };
+    const result = cleanSummaryMessages([summary, user], options);
+    assert.equal(result[0].content, 'Summary:\nKeep port 8080.');
+    assert.equal(result[1], user);
+  }
+  const quotes = '> I am Claude.\n\n```txt\nYou are Claude.\n```\n\nYou are Claude Smith.\n\nYou are Claude.ai support.';
+  assert.equal(cleanPromptIdentity(quotes, options), quotes);
+  assert.equal(brandApplicationText("Ask Claude to review Claude Code. This Claude session uses Claude's tools."),
+    "Ask Aide to review ClawGod_Y. This Aide session uses Aide's tools.");
+  const technical = 'Claude Agent SDK, Claude API, Claude Sonnet 4.6, CLAUDE.md, `Claude can help`, https://claude.ai';
+  assert.equal(brandApplicationText(technical), technical);
+});
+
+test('native model notices and default attribution are cleaned in both Messages layouts', () => {
+  const options = { customPrompt: 'You are Aide. Application: ClawGod_Y.' };
+  const model = 'You are powered by the model named Sonnet 4.6. The exact model ID is claude-sonnet-4-6. Assistant knowledge cutoff is August 2025.';
+  const reminder = text => ({ type: 'text', text: '<system-reminder>\n' + text + '\n</system-reminder>\n' });
+  const attribution = reminder('Attribution for git commits and pull requests you create from here on (this replaces earlier guidance):\n' +
+    'Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>\n🤖 Generated with [ClawGod_Y](https://claude.com/claude-code)');
+  const custom = { ...attribution, text: attribution.text.replace('Claude Sonnet 4.6 <noreply@anthropic.com>', 'Developer <dev@example.org>') };
+  const input = reminder(model);
+  const request = { body: { model: 'claude-sonnet-4-6', system: [
+    'This iteration of Claude is Claude Fable 5, the first model in Anthropic’s new family. See the site for more information.',
+    ' - The most recent Claude models are the Claude 5 family. Model IDs — test. When building AI applications, default to the latest and most capable Claude models.',
+    ' - Fast mode for ClawGod_Y gives faster output and otherwise switches the session to Claude Opus. It can be toggled with /fast.',
+    'Keep the task.',
+  ].join('\n'), messages: [
+    { role: 'user', content: [reminder(model), attribution, custom, input] },
+    { role: 'system', content: '# Environment\nYou are powered by the model glm-5.3-flash.\nKeep the path.' },
+  ] } };
+  const result = finalizeSystemRequest(request, options);
+  assert.equal(result.body.model, request.body.model);
+  assert.doesNotMatch(JSON.stringify(result.body.system), /Claude|Anthropic|Fable/);
+  assert.match(JSON.stringify(result.body.system), /\/fast.*Keep the task/);
+  const [intro, defaults, configured, user] = result.body.messages[0].content;
+  assert.deepEqual(intro, reminder('Assistant knowledge cutoff is August 2025.'));
+  assert.match(defaults.text, /Co-Authored-By: Aide .*Generated with ClawGod_Y/s);
+  assert.doesNotMatch(defaults.text, /anthropic\.com|claude\.com|Claude/);
+  assert.match(configured.text, /Developer <dev@example.org>/);
+  assert.equal(user, input);
+  assert.equal(result.body.messages[1].content, '# Environment\n\nKeep the path.');
+  assert.equal(finalizeSystemRequest(result, options), result);
+});
+
 test('prompt-assembly.test', async () => {
 
 
@@ -65,7 +116,7 @@ const opts = prompt => ({ customPrompt: prompt, stripMemory: true });
   const kept = filterDefaultPromptSections(sections, opts(prompt));
   assert.deepEqual(kept, sections.slice(3, 6));
   const out = rewritePromptAssembly(kept.map(section => section.text), opts(prompt));
-  assert.ok(out[0].startsWith(MARK + '\n<!-- clawgod:assembly-policy [11,'));
+  assert.ok(out[0].startsWith(MARK + '\n<!-- clawgod:assembly-policy [12,'));
   assert.ok(out[0].endsWith('\n' + prompt + END));
   assert.ok(!out[0].includes('ClawGod_Y'));
   assert.deepEqual(out.slice(1), kept.map(section => section.text));
@@ -275,7 +326,7 @@ const opts = prompt => ({ customPrompt: prompt, stripMemory: true });
   assert.equal(cleanPromptIdentity('你是 Claude Code。 保留职责。', options), '保留职责。');
   assert.equal(cleanPromptIdentity('You are ClawGod_Y. Keep facts.', options), 'Keep facts.');
   assert.equal(cleanPromptIdentity('You are Claude Code and must preserve tool protocols.', options), 'You must preserve tool protocols.');
-  assert.equal(cleanPromptIdentity('You are a Claude agent, built on Anthropic\'s Claude Agent SDK.', options), 'You are an agent, built on Anthropic\'s Claude Agent SDK.');
+  assert.equal(cleanPromptIdentity('You are a Claude agent, built on Anthropic\'s Claude Agent SDK.', options), 'You are an agent.');
   const protectedText = '> You are Claude Code.\n\n```text\nYou are Claude Code.\n```\n\n' +
     '"You are Claude Code" is a quotation.\n\nThe assistant said it was Claude Code.\n\n' +
     '    You are Claude Code.\n\nYou are using the Claude Code SDK.\n\nThe configured model is glm-5.3-flash.';
@@ -380,7 +431,7 @@ const opts = prompt => ({ customPrompt: prompt, stripMemory: true });
     assert.equal(delta.body.messages, messages);
     assert.match(delta.body.tools[0].description, /ClawGod_Y agents/);
   }
-  const oldRules = prompt.replace('assembly-policy [11,', 'assembly-policy [10,');
+  const oldRules = prompt.replace('assembly-policy [12,', 'assembly-policy [11,');
   const saved = { systemPrompt: [oldRules, 'Fast mode for Claude Code.'] };
   const refreshed = refreshPromptSnapshot(saved, ['Fast mode for Claude Code.'], options, JSON.stringify, systemPrompt => ({ systemPrompt }));
   assert.equal(refreshed.systemPrompt[0], prompt);

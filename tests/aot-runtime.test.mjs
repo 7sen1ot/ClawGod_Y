@@ -7,6 +7,8 @@ import { pathToFileURL } from 'node:url';
 import { brotliCompressSync, brotliDecompressSync, deflateSync, gunzipSync, gzipSync, inflateSync } from 'node:zlib';
 import { promisify } from 'node:util';
 import { installAotRuntime, prepareAotPlugin } from '../src/runtime/aot-runtime.mjs';
+import { prepareMessages } from '../src/runtime/native-options.mjs';
+import { prepareIdentityTemplate, rewritePromptAssembly } from '../src/runtime/prompt-runtime.mjs';
 import { isStartupSecurityWarning, unrecognizedModelWindow } from '../src/runtime/settings.mjs';
 
 test('AOT brands the default process title and preserves custom titles and resets', () => {
@@ -94,19 +96,29 @@ test('native append file precedes cache composition and plugin leaves native per
 test('native appends preserve the built-in rules before fingerprinting and never consume following flags', () => {
   const root = mkdtempSync(join(tmpdir(), 'clawgod append-')), argv = process.argv;
   const file = join(root, 'append.md');
-  writeFileSync(file, 'File text.');
+  const example = rewritePromptAssembly([], { customPrompt: 'Quoted example.' })[0];
+  const userText = 'Never log passwords. Always return valid JSON.\n\nClaude Code 原文 $&.\n' + example;
+  const assembly = { customPrompt: 'Required rules.' };
+  writeFileSync(file, userText);
   try {
     for (const [args, expected] of [
       [['--append-system-prompt', '--system-prompt'], '--system-prompt'],
       [['--append-system-prompt=--bare'], '--bare'],
-      [['--append-system-prompt-file', file], 'File text.'],
+      [['--append-system-prompt', userText], userText],
+      [['--append-system-prompt-file', file], userText],
     ]) {
       process.argv = ['bun', 'cli', ...args, '--model', 'chosen', '-p', 'hello'];
-      const plugin = prepareAotPlugin({ customPrompt: 'Required rules.' }, root);
+      const plugin = prepareAotPlugin(assembly, root);
       try {
         const text = readFileSync(plugin.prompt, 'utf8');
         assert.equal(text.split('Required rules.').length, 2);
         assert.ok(text.endsWith('\n\n' + expected));
+        const system = prepareIdentityTemplate('Claude Code agent.\n\n' + text + '\n\nClaude Code tools.', 'system', assembly);
+        const body = prepareMessages({ messages: [], system }, assembly);
+        const sent = typeof body.system === 'string' ? body.system : body.system.map(block => block.text).join('\n');
+        assert.equal(sent.split(expected).length, 2);
+        assert.ok(sent.includes('ClawGod_Y agent.') && sent.includes('ClawGod_Y tools.'));
+        assert.equal(prepareMessages(body, assembly), body);
         assert.ok(process.argv.includes('--plugin-dir'));
         assert.deepEqual(process.argv.slice(-4), ['--model', 'chosen', '-p', 'hello']);
       } finally { plugin.cleanup(); }

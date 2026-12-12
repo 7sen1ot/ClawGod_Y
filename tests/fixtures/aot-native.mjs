@@ -43,7 +43,7 @@ async function capture(binary, name, expectedPrompt, bare, extra = [], userInput
     if (retry && bodies.length === 1) return Response.json({ type: 'error', error: { type: 'api_error', message: 'retry fixture' } },
       { status: 503, headers: { 'retry-after-ms': '1' } });
     return Response.json({ id: 'msg_native_fixture', type: 'message', role: 'assistant', model: body.model,
-      content: [{ type: 'text', text: (userInput === '/compact' ? 'You are Claude Code.\n\n' : '') + 'NATIVE_RUNTIME_RESPONSE_OK' }], stop_reason: 'end_turn', stop_sequence: null,
+      content: [{ type: 'text', text: (userInput === '/compact' ? 'You are Claude, an AI assistant created by Anthropic.\n\n' : '') + 'NATIVE_RUNTIME_RESPONSE_OK' }], stop_reason: 'end_turn', stop_sequence: null,
       usage: { input_tokens: 10, output_tokens: 5 } });
   } });
   let timer, job;
@@ -95,7 +95,7 @@ async function capture(binary, name, expectedPrompt, bare, extra = [], userInput
           }
         }
         assert.equal(text.split(expectedPrompt).length - 1, 1, 'the current prompt must appear exactly once');
-        assert.doesNotMatch(text, /\bClaude Code\b/i);
+        assert.doesNotMatch(text, /\bClaude Code\b|This iteration of Claude|The most recent Claude models|built on Anthropic's Claude Agent SDK/i);
         for (const tool of body.tools ?? []) {
           if (!tool.name.startsWith('mcp__')) assert.doesNotMatch(tool.description ?? '', /\bClaude Code\b/i);
         }
@@ -109,7 +109,8 @@ async function capture(binary, name, expectedPrompt, bare, extra = [], userInput
         if (!bare && userInput !== '/compact') assert.ok(text.includes(home.replaceAll('\\', '/')) || text.includes(home), 'live working-directory context must survive');
       } else assert.ok(!text.includes('clawgod:custom-prompt'));
       assert.ok(JSON.stringify(body.messages).includes(userText));
-      if (expectedPrompt) assert.ok(!JSON.stringify(body.messages).includes('You are Claude Code.'), 'loaded compact summaries must be normalized before sending');
+      if (expectedPrompt) assert.doesNotMatch(JSON.stringify(body.messages),
+        /You are Claude(?: Code)?[.,]|You are powered by the model |Co-Authored-By: Claude |Generated with \[ClawGod_Y\]\(https:\/\/claude\./);
       if (userInput !== '/compact') assert.ok(body.tools.some(tool => tool.name === 'Read'));
     }
     const state = expectedPrompt ? join(home, '.clawgod', 'state') : join(home, 'config');
@@ -121,7 +122,7 @@ async function capture(binary, name, expectedPrompt, bare, extra = [], userInput
       const summaries = records.filter(record => record.isCompactSummary);
       assert.ok(summaries.length, 'native compaction must save a marked summary');
       assert.ok(summaries.some(record => JSON.stringify(record).includes('NATIVE_RUNTIME_RESPONSE_OK')));
-      assert.ok(summaries.every(record => !JSON.stringify(record).includes('You are Claude Code.')), 'only generated summary identities should be normalized\n' + stderr);
+      assert.ok(summaries.every(record => !JSON.stringify(record).includes('You are Claude')), 'only generated summary identities should be normalized\n' + stderr);
     }
     console.log(`[aot-native] ${name}: ${bodies.length} real native requests; prompt and transcript paths verified`);
     return /AUTO_(?:INSTRUCTION|AGENTS)_SHOULD_NOT_LOAD/.test(JSON.stringify(bodies));
@@ -157,6 +158,10 @@ try {
     const prose = help.stdout.replace(/\s+/g, ' ');
     assert.match(prose, /ClawGod_Y/);
     assert.doesNotMatch(prose, /Claude Code/);
+    if (!args.length) {
+      assert.match(prose, /^Usage: clawgod\b/);
+      assert.match(prose, /More directories Aide can access/);
+    }
     if (args[1] === 'add') assert.match(prose, /claude mcp add --transport http/);
     if (args[0] === 'ultrareview') assert.match(prose, /project settings can run programs/);
   }

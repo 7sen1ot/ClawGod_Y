@@ -332,6 +332,32 @@ test('SSE reassembles interleaved parallel tool arguments and fragmented metadat
   assert.equal(events.at(-2).delta.stop_reason, 'tool_use');
 });
 
+test('thread continuations replay only completed streams, including tool calls, in the same session', async () => {
+  const chunks = [
+    chunk({ content: 'look' }), chunk({ content: 'ing' }),
+    chunk({ tool_calls: [{ index: 0, id: 'call-1', function: { name: 'lookup', arguments: '{"x":' } }] }),
+    chunk({ tool_calls: [{ index: 0, function: { arguments: '1}' } }] }),
+  ];
+  for (const complete of [false, true]) {
+    const wire = encodeEvents(complete ? [...chunks, chunk({}, 'tool_calls'), usageChunk] : chunks, complete);
+    const p = setup(options => JSON.parse(options.body).stream ? streamResponse(wire, 3) : jsonResponse());
+    const metadata = { user_id: 'session-a' };
+    const events = await readEvents(await p.send({ stream: true, thread: { type: 'create' }, metadata }));
+    assert.equal(events.at(-1).type, complete ? 'message_stop' : 'error');
+    const thread = { type: 'continue', previous_message_id: events[0].message.id };
+    const messages = [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call-1', content: 'found' }] }];
+    assert.equal((await p.send({ thread, messages, metadata: { user_id: 'session-b' } })).status, 400);
+    const response = await p.send({ thread, messages, metadata });
+    assert.equal(response.status, complete ? 200 : 400);
+    assert.equal(p.calls.length, complete ? 2 : 1);
+    if (complete) assert.deepEqual(p.calls[1].body.messages, [
+      { role: 'user', content: 'hello' },
+      { role: 'assistant', content: 'looking', tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'lookup', arguments: '{"x":1}' } }] },
+      { role: 'tool', tool_call_id: 'call-1', content: 'found' },
+    ]);
+  }
+});
+
 test('SSE tool calls with upstream stop still request tool execution', async () => {
   for (const [finish, expected] of [['stop', 'tool_use'], ['length', 'max_tokens'], ['content_filter', 'refusal']]) {
     const chunks = [chunk({ tool_calls: [{ index: 0, id: 'call-1', function: { name: 'run', arguments: '{"x":1}' } }] }), chunk({}, finish), usageChunk];

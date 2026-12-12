@@ -6,22 +6,22 @@ import { prepareMessages } from '../src/runtime/native-options.mjs';
 
 const { startProxy } = proxyModule;
 
-test('stateless chat proxy includes the application prefix once for ordinary and inherited requests', async () => {
+test('chat proxy restores the parent turn and application prefix for a Messages thread', async () => {
   const seen = [];
   const upstream = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(req) {
     seen.push(await req.json());
-    return Response.json({ id: 'test', choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] });
+    return Response.json({ id: 'reply-' + seen.length, choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] });
   } });
   const assembly = { customPrompt: 'Fixture rules. 原生。', requireCustomPrompt: true };
   const proxy = startProxy({ apiKey: 'test', baseURL: 'http://127.0.0.1:' + upstream.port + '/v1' },
     body => prepareMessages(body, assembly));
+  const send = (body, path = '/v1/messages/?beta=true') => fetch('http://127.0.0.1:' + proxy.port + path, {
+    method: 'POST', body: JSON.stringify({ model: 'test', ...body }),
+  });
   try {
     const messages = [{ role: 'user', content: 'Request' }];
-    for (const body of [{ messages }, prepareMessages({ messages }, assembly),
-      { messages, thread: { type: 'continue', previous_message_id: 'id' } }]) {
-      const response = await fetch('http://127.0.0.1:' + proxy.port + '/v1/messages/?beta=true', {
-        method: 'POST', body: JSON.stringify({ ...body, model: 'test' }),
-      });
+    for (const body of [{ messages }, prepareMessages({ messages }, assembly)]) {
+      const response = await send(body);
       assert.equal(response.status, 200);
       await response.text();
       const request = seen.at(-1);
@@ -29,6 +29,31 @@ test('stateless chat proxy includes the application prefix once for ordinary and
       assert.equal(request.messages[0].content.split(assembly.customPrompt).length, 2);
       assert.deepEqual(request.messages.slice(1), messages);
     }
+    const first = await (await send({ thread: { type: 'create' }, system: 'Original context.', messages,
+      tools: [{ name: 'lookup', input_schema: { type: 'object' } }] })).json();
+    const parent = seen.at(-1);
+    const next = { role: 'user', content: 'Follow-up' };
+    const delta = { thread: { type: 'continue', previous_message_id: first.id }, messages: [next] };
+    const second = await (await send(delta)).json();
+    assert.deepEqual(seen.at(-1).messages, [...parent.messages, { role: 'assistant', content: 'ok' }, next]);
+    assert.match(seen.at(-1).messages[0].content, /Original context/);
+    assert.equal(seen.at(-1).messages[0].content.split(assembly.customPrompt).length, 2);
+    assert.deepEqual(seen.at(-1).tools, parent.tools);
+    const count = await send(delta, '/v1/messages/count_tokens');
+    const full = await send({ system: 'Original context.', messages: [...messages, { role: 'assistant', content: 'ok' }, next],
+      tools: [{ name: 'lookup', input_schema: { type: 'object' } }] }, '/v1/messages/count_tokens');
+    assert.deepEqual(await count.json(), await full.json());
+    const branch = await (await send({ ...delta, thread: { type: 'continue_no_save', previous_message_id: first.id } })).json();
+    assert.deepEqual(seen.at(-1).messages, seen.at(-2).messages);
+    const before = seen.length;
+    for (const id of [branch.id, 'missing']) {
+      const response = await send({ ...delta, thread: { type: 'continue', previous_message_id: id } });
+      assert.equal(response.status, 400);
+    }
+    assert.equal(seen.length, before);
+    await send({ ...delta, thread: { type: 'continue', previous_message_id: second.id }, system: 'New context.' });
+    assert.match(seen.at(-1).messages[0].content, /New context/);
+    assert.deepEqual(seen.at(-1).messages.slice(1), [...seen.at(-2).messages.slice(1), { role: 'assistant', content: 'ok' }, next]);
   } finally { proxy.stop(); upstream.stop(true); }
 });
 

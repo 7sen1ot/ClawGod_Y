@@ -128,6 +128,17 @@ export function installAotRuntime({ assembly, configDir, stateDir, toolResults, 
     }
     return Reflect.apply(originalLog, this, args);
   });
+  if (['--help', '-h'].includes(process.argv.at(-1)) && process.argv.slice(2, -1).every(arg => !arg.startsWith('-'))) {
+    // The parser's internal name is shared with executable identifiers.
+    // Only change the launcher shown in the generated usage heading.
+    const stdout = process.stdout, write = stdout.write;
+    const descriptor = Object.getOwnPropertyDescriptor(stdout, 'write');
+    Object.defineProperty(stdout, 'write', { configurable: true, writable: true, value: function (...args) {
+      if (typeof args[0] === 'string') args[0] = args[0].replace(/^Usage: claude\b/, 'Usage: clawgod');
+      return Reflect.apply(write, this, args);
+    } });
+    restore.push(() => { if (descriptor) Object.defineProperty(stdout, 'write', descriptor); else delete stdout.write; });
+  }
   // Bun sets the initial console title directly, before the TUI starts writing.
   const title = Object.getOwnPropertyDescriptor(process, 'title');
   if (title?.configurable && title.set) {
@@ -261,7 +272,7 @@ export function prepareAotPlugin(assembly, stateDir) {
   }
   // Provide the same application rules before fingerprinting even with an
   // explicit append. Keep user text out of the generated plugin module.
-  fs.writeFileSync(prompt, append ? rules + '\n\n' + append : rules, { mode: 0o600 });
+  fs.writeFileSync(prompt, append ? rules + '\n\n<!-- clawgod:user-append ' + append.length + ' -->\n\n' + append : rules, { mode: 0o600 });
   process.argv.splice(2, 0, ...(bare ? [] : ['--plugin-dir', root]),
     '--append-system-prompt-file', prompt, '--system-prompt-snapshot', 'off',
     ...(settings === undefined ? ['--settings', preflight] : []));

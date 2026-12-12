@@ -188,8 +188,8 @@ function translateResponse(response, model) {
 
 function sse(event, data) { return 'event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'; }
 
-function createStreamTranslator(model, recordUsage) {
-  let started = false, finished = false, stopped = false, textIndex = null, nextIndex = 0;
+function createStreamTranslator(model, recordUsage, saveReply) {
+  let message, finished = false, stopped = false, textIndex = null, nextIndex = 0;
   /** @type {Map<number, StreamTool>} */
   const tools = new Map();
   let usage = usageOf(), reason, activeTool = null, pendingText = '';
@@ -204,12 +204,18 @@ function createStreamTranslator(model, recordUsage) {
     }
     function emitText(text) {
       if (textIndex === null) { textIndex = nextIndex++; emit('content_block_start', { index: textIndex, content_block: { type: 'text', text: '' } }); }
+      if (saveReply) {
+        const last = message.content.at(-1);
+        if (last?.type === 'text') last.text += text;
+        else message.content.push({ type: 'text', text });
+      }
       emit('content_block_delta', { index: textIndex, delta: { type: 'text_delta', text: text } });
     }
     function flushTools(final) {
       if (final) for (let tool of tools.values()) {
         if (!tool.id || !tool.name) throw new Error('Incomplete upstream tool call');
-        toolInput(tool.args);
+        const input = toolInput(tool.args);
+        if (saveReply) message.content.push({ type: 'tool_use', id: tool.id, name: tool.name, input });
       }
       // Keep Anthropic content blocks sequential; parallel calls wait for the active call.
       for (let tool of tools.values()) {
@@ -242,6 +248,7 @@ function createStreamTranslator(model, recordUsage) {
       if (!finished) throw new Error('Upstream stream ended before finish_reason');
       stopped = true;
       recordUsage(usage.input_tokens);
+      saveReply?.(message);
       emit('message_delta', { delta: { stop_reason: reason, stop_sequence: null }, usage: usage });
       emit('message_stop', {});
       return events;
@@ -254,9 +261,9 @@ function createStreamTranslator(model, recordUsage) {
       return events;
     }
     if (finished) throw new Error('Completion data after finish_reason');
-    if (!started) {
-      started = true;
-      emit('message_start', { message: messageOf(chunk, model, [], null, usage) });
+    if (!message) {
+      message = messageOf(chunk, model, [], null, usage);
+      emit('message_start', { message });
     }
     let delta = choice.delta || {};
     let text = delta.content || delta.refusal;
@@ -291,8 +298,8 @@ function createStreamTranslator(model, recordUsage) {
   };
 }
 
-async function* translateStream(reader, model, recordUsage) {
-  let decoder = new TextDecoder(), buffer = '', data = [], translate = createStreamTranslator(model, recordUsage);
+async function* translateStream(reader, model, recordUsage, saveReply) {
+  let decoder = new TextDecoder(), buffer = '', data = [], translate = createStreamTranslator(model, recordUsage, saveReply);
   function payload(line) {
     if (line === '') { let result = data.length ? data.join('\n') : undefined; data = []; return result; }
     if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
@@ -340,6 +347,9 @@ function startProxy(config, prepareMessages) {
   upstreamURL.pathname = upstreamURL.pathname.replace(/\/+$/, '') + '/chat/completions';
   /** @type {Map<number|bigint, {key: number|bigint, length: number, tokens: number}>} */
   const recentCounts = new Map();
+  // Chat Completions needs a full conversation. Keep completed Messages turns
+  // in this proxy only, so retries and branches can refer to the same parent.
+  const threads = new Map();
   let server = Bun.serve({
     port: 0, hostname: '127.0.0.1', idleTimeout: 255,
     fetch: async function (req) {
@@ -347,11 +357,28 @@ function startProxy(config, prepareMessages) {
       if (req.method === 'GET' && path === '/health') return new Response('ok');
       let count = path === '/v1/messages/count_tokens' || path === '/messages/count_tokens';
       if (req.method !== 'POST' || (!count && path !== '/v1/messages' && path !== '/messages')) return errorResponse(404, 'Not found');
-      let body, request;
+      let body, request, saveReply;
       try {
         body = await req.json();
-        // Chat Completions has no inherited Messages thread prefix. Even if
-        // the SDK sent a continuation, translate a complete system message.
+        const thread = body?.thread;
+        if (thread !== undefined) {
+          if (!['create', 'continue', 'continue_no_save'].includes(thread?.type) || !Array.isArray(body.messages))
+            throw new Error('Invalid Messages thread');
+          const key = id => JSON.stringify([body.metadata?.user_id, id]);
+          if (thread.type !== 'create') {
+            const parent = threads.get(key(thread.previous_message_id));
+            if (!parent) throw new Error('Previous thread message unavailable. Resend the full conversation.');
+            body = { ...body, model: body.model ?? parent.model, system: body.system ?? parent.system,
+              tools: body.tools ?? parent.tools, messages: [...parent.messages, ...body.messages] };
+          }
+          if (!count && thread.type !== 'continue_no_save') saveReply = reply => {
+            const id = key(reply.id);
+            threads.delete(id);
+            threads.set(id, { model: request.model, system: body.system, tools: body.tools,
+              messages: [...body.messages, { role: 'assistant', content: reply.content }] });
+            if (threads.size > 64) threads.delete(threads.keys().next().value);
+          };
+        }
         if (prepareMessages && body?.messages) {
           const { thread, ...stateless } = body;
           body = prepareMessages(stateless);
@@ -409,6 +436,7 @@ function startProxy(config, prepareMessages) {
         if (!request.stream) {
           let result = translateResponse(await upstream.json(), request.model);
           recordUsage(result.usage.input_tokens);
+          saveReply?.(result);
           cleanup();
           return json(result);
         }
@@ -420,7 +448,7 @@ function startProxy(config, prepareMessages) {
         return errorResponse(502, 'Upstream request failed: ' + e.message);
       }
 
-      let reader = upstream.body.getReader(), iterator = translateStream(reader, request.model, recordUsage), cancelled = false;
+      let reader = upstream.body.getReader(), iterator = translateStream(reader, request.model, recordUsage, saveReply), cancelled = false;
       async function closeReader() { try { await reader.cancel(); } catch {} cleanup(); }
       let readable = new ReadableStream({
         async pull(controller) {
