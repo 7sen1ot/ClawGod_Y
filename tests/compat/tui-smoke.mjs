@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // @ts-check
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import pty from '@lydell/node-pty';
@@ -32,13 +32,19 @@ async function runCase(args, name, command) {
   }));
   /** @type {{path: string, saw_prompt: boolean}[]} */
   const requests = [];
+  const rules = name === 'clawgod' ? readFileSync(join(dirname(args.cli), 'system-prompt.md'), 'utf8').trim() : undefined;
   let apiError;
   const server = createServer((request, response) => {
     const handle = async () => {
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      requests.push({ path: request.url || '/', saw_prompt: JSON.stringify(body.messages || []).includes(PROMPT) });
+      const sawPrompt = JSON.stringify(body.messages || []).includes(PROMPT);
+      if (sawPrompt && rules !== undefined && (!body.thread || body.thread.type === 'create')) {
+        const system = typeof body.system === 'string' ? body.system : body.system?.map(block => block.text).join('\n');
+        if (!rules || system?.split(rules).length !== 2) throw new Error('Missing or duplicated application prompt');
+      }
+      requests.push({ path: request.url || '/', saw_prompt: sawPrompt });
       const message = {
         id: 'msg_ci', type: 'message', role: 'assistant', model: body.model || 'ci-model',
         content: [{ type: 'text', text: REPLY }], stop_reason: 'end_turn', stop_sequence: null,
@@ -138,6 +144,10 @@ async function runCase(args, name, command) {
         reason = 'unexpected uncaught exception';
         break;
       }
+      if (name === 'clawgod' && /clawgod-native: its tool\.describe hook was skipped/.test(text)) {
+        reason = 'conflicting native tool description hooks';
+        break;
+      }
       headerSeen ||= text.includes(name === 'native' ? 'Claude Code' : 'ClawGod_Y') && text.includes(args.version);
       if (headerSeen && text.includes('❯') && typedAt === undefined) {
         writeInput(PROMPT);
@@ -194,8 +204,8 @@ try {
     version: values.version, output: resolve(values.output), timeout,
   };
   mkdirSync(args.output, { recursive: true });
-  if (args.native) await runCase(args, 'native', [args.native]);
-  await runCase(args, 'clawgod', [args.cli]);
+  if (args.native) await runCase(args, 'native', [args.native, '--permission-mode', 'default']);
+  await runCase(args, 'clawgod', [args.cli, '--permission-mode', 'default']);
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

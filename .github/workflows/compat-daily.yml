@@ -22,6 +22,10 @@ jobs:
     needs: checks
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    outputs:
+      linux: ${{ steps.terminal.outputs.Linux }}
+      macos: ${{ steps.terminal.outputs.macOS }}
+      windows: ${{ steps.terminal.outputs.Windows }}
     strategy:
       fail-fast: false
       matrix:
@@ -40,9 +44,10 @@ jobs:
           set -euo pipefail
           mkdir -p dist/runtime
           tar -xzf dist/clawgod-runtime.tar.gz -C dist/runtime
-          bun dist/runtime/install-runtime.mjs
+          bun dist/runtime/install-runtime.mjs latest
           bun tests/compat/provider-startup.mjs verify
       - name: Check the native terminal
+        id: terminal
         shell: bash
         run: |
           set -euo pipefail
@@ -50,6 +55,7 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then native="$native.exe"; fi
           version=$(cat "$HOME/.clawgod/.upstream-version")
           node tests/compat/tui-smoke.mjs --cli "$native" --version "$version" --output "$RUNNER_TEMP/clawgod-tui"
+          echo "$RUNNER_OS=$version" >> "$GITHUB_OUTPUT"
       - name: Upload terminal regression evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -74,12 +80,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - name: Publish supported-Claude-version badge after all checks pass
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          version: ${{ needs.native.outputs.linux }}
+          macos_version: ${{ needs.native.outputs.macos }}
+          windows_version: ${{ needs.native.outputs.windows }}
         run: |
-          version=$(node -p "require('./src/runtime/runtime-version.json').upstreamVersion")
+          if [[ -z "$version" || "$version" != "$macos_version" || "$version" != "$windows_version" ]]; then
+            echo "::error::The platforms did not verify the same latest version."
+            exit 1
+          fi
           tmp=$(mktemp -d)
           cd "$tmp"
           cat > claude-version.json <<EOF

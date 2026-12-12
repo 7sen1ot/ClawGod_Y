@@ -1,15 +1,17 @@
 
+import { cleanRuntimePromptText } from './prompt-policy.mjs';
+
 const CUSTOM_PROMPT_MARK = 'clawgod:custom-prompt';
-const IDENTITY_POLICY_VERSION = 10;
+const IDENTITY_POLICY_VERSION = 11;
 const CUSTOM_PROMPT_PREFIX = '<!-- ' + CUSTOM_PROMPT_MARK + ' -->\n';
 const CUSTOM_PROMPT_END = '\n<!-- /' + CUSTOM_PROMPT_MARK + ' -->';
 const assemblyConfigs = new WeakMap();
 
 // Brand presentation text: source literals, system sections and tool descriptions.
 // Conversation data, executable examples and functional identifiers stay intact.
-function brandApplicationText(text) {
+function brandApplicationText(text, nativeProse = false) {
   if (typeof text !== 'string') return text;
-  if (!/Claude Code|ClawGod\b|You are the Claude guide agent|(?:[Aa]sk|[Tt]ell) Claude/.test(text)) return text;
+  if (!/Claude[ \t\u00a0]+Code|ClawGod\b|You are the Claude guide agent|(?:Ask|Tell) Claude/i.test(text)) return text;
   let fence;
   return text.split(/(\r?\n)/).map(line => {
     if (/^\r?\n$/.test(line)) return line;
@@ -19,14 +21,15 @@ function brandApplicationText(text) {
       else if (delimiter[1][0] === fence[0] && delimiter[1].length >= fence.length) fence = undefined;
       return line;
     }
-    if (fence || /^(?: {4}|\t)/.test(line)) return line;
+    if (fence || !nativeProse && /^(?: {4}|\t)(?!\s*(?:[-*+] |\d+\. ))/.test(line)) return line;
     // Upstream distribution surfaces are not capabilities of this application.
     if (/^Claude Code(?:_Y)? is available as a CLI\b/.test(line)) return 'ClawGod_Y runs as a CLI in the terminal.';
-    return line.replace(/(`+)[\s\S]*?\1|https?:\/\/[^\s<>]+|\bClaude Code(?:_Y)?\b|\bClawGod\b|\bYou are the Claude guide agent\b|\b(?:[Aa]sk|[Tt]ell) Claude(?= to\b)/g, (match, delimiter, offset) => {
-      if (/^`|^https?:/.test(match)) return match;
+    return line.replace(/(`+)[\s\S]*?\1|https?:\/\/[^\s<>]+|\bClaude[ \t\u00a0]+Code(?:_Y)?\b(?!-[\w])|\bClawGod\b|\bYou are the Claude guide agent\b|\b(?:Ask|Tell) Claude(?= to\b)/gi, (match, delimiter, offset) => {
+      if (/^`|^https?:/i.test(match)) return match;
       if (/[\\/]$/.test(line.slice(0, offset)) || /^(?:[\\/]|\.[\w-]+(?:[\\/\s]|$))/.test(line.slice(offset + match.length))) return match;
-      if (match === 'You are the Claude guide agent') return 'You are the ClawGod_Y guide agent';
-      if (/^(?:Ask|ask|Tell|tell) Claude$/.test(match)) return match.replace('Claude', 'ClawGod_Y');
+      if (/^clawgod$/i.test(match) && match !== 'ClawGod') return match;
+      if (/^You are the Claude guide agent$/i.test(match)) return 'You are the ClawGod_Y guide agent';
+      if (/^(?:Ask|Tell) Claude$/i.test(match)) return nativeProse ? match : match.replace(/Claude/i, 'ClawGod_Y');
       return 'ClawGod_Y';
     });
   }).join('');
@@ -34,8 +37,14 @@ function brandApplicationText(text) {
 
 function cleanApplicationContext(text, options) {
   const cfg = assemblyConfig(options);
-  if (!cfg.customPrompt || text === cfg.customPrompt) return text;
-  return brandApplicationText(cleanPromptIdentity(text, options));
+  if (!cfg.customPrompt || typeof text !== 'string' || text === cfg.customPrompt) return text;
+  // Keep one Markdown parse across opaque rules, including occurrences in code.
+  // The engine's own safety policy goes after its identity has left.
+  const clean = value => cleanRuntimePromptText(brandApplicationText(cleanPromptIdentity(value, options)));
+  if (!text.includes(cfg.customPrompt)) return clean(text);
+  let marker = '\uE000';
+  while (text.includes(marker)) marker += '\uE001';
+  return clean(text.replaceAll(cfg.customPrompt, marker)).replaceAll(marker, () => cfg.customPrompt);
 }
 
 // Native parsers also recognize prose written by older sessions. Accept both
@@ -55,12 +64,13 @@ function matchesApplicationText(value, method, text, ...rest) {
 
 function brandToolDefinitions(tools) {
   if (!Array.isArray(tools)) return tools;
+  const toolText = value => typeof value === 'string' ? cleanRuntimePromptText(brandApplicationText(value)) : value;
   const schemaText = schema => {
     if (!schema || typeof schema !== 'object') return schema;
     let result = schema;
     for (const [key, value] of Object.entries(schema)) {
       let next = value;
-      if (['description', 'title'].includes(key) && typeof value === 'string') next = brandApplicationText(value);
+      if (['description', 'title'].includes(key)) next = toolText(value);
       else if (['properties', '$defs', 'definitions', 'patternProperties', 'dependentSchemas'].includes(key) && value && typeof value === 'object') {
         const entries = Object.entries(value).map(([name, child]) => [name, schemaText(child)]);
         if (entries.some(([name, child]) => child !== value[name])) next = Object.fromEntries(entries);
@@ -75,8 +85,9 @@ function brandToolDefinitions(tools) {
   };
   let changed = false;
   const result = tools.map(tool => {
-    if (!tool || typeof tool !== 'object') return tool;
-    const description = brandApplicationText(tool.description);
+    // An MCP server's descriptions can specify literal values in its schema.
+    if (!tool || typeof tool !== 'object' || tool.name?.startsWith('mcp__')) return tool;
+    const description = toolText(tool.description);
     const input_schema = schemaText(tool.input_schema);
     if (description === tool.description && input_schema === tool.input_schema) return tool;
     changed = true;
@@ -132,7 +143,7 @@ function cleanPromptIdentity(text, options) {
     if (!atStart) return line;
     const normalized = normalizeIdentityText(line);
     let declaration, replacement = '', subject = 'You are';
-    const host = normalized.match(/^(you are|i am) (?:(a|an) ([^.!?\n]{1,120}?) (for|in) )?(?:claude code(?:y)?|clawgody)(?=$|[\s\p{P}])/u);
+    const host = normalized.match(/^(you are|i am) (?:(a|an) ([^.!?\n]{1,120}?) (for|in) )?(?:claude code(?:y)?|clawgody|claude(?=\. the record below is your own conversation))(?=$|[\s\p{P}])/u);
     const sdk = normalized.match(/^(you are|i am) a (?:claude|clawgody) agent(?=$|[\s\p{P}])/u);
     const chinese = normalized.match(/^(你是|我是)\s*(?:claude code(?:y)?|clawgody)(?=$|[\s\p{P}])/u);
     if (host) {
@@ -169,6 +180,7 @@ function cleanPromptIdentity(text, options) {
       else if (/^\s+(?:and|who)\s+/i.test(tail)) tail = (subject === 'I am' ? 'I ' : 'You ') + tail.replace(/^\s+(?:and|who)\s+/i, '');
       else tail = tail.replace(/^[ \t,.!?。！？、，；;:：]+/u, '');
     }
+    paragraph = !replacement && !tail.trim();
     return line.match(/^ */)[0] + replacement + tail;
   }).join('');
 }
@@ -212,22 +224,23 @@ function cleanSummaryMessages(messages, options) {
   if (!Array.isArray(messages)) throw new Error('[clawgod] Unsupported conversation for summary isolation');
   let changed = false;
   const result = messages.flatMap(record => {
-    if (record?.type !== 'user' || record.isCompactSummary !== true || !record.message) return [record];
-    const message = cleanSummaryContent(record.message, options);
+    if (record?.isCompactSummary !== true || (record.type ?? record.role) !== 'user') return [record];
+    const original = record.message ?? record;
+    const message = cleanSummaryContent(original, options);
     if (typeof message.content === 'string' && !message.content.trim() || Array.isArray(message.content) && !message.content.length) {
       changed = true;
       return [];
     }
-    if (message === record.message) return [record];
+    if (message === original) return [record];
     changed = true;
-    return [{ ...record, message }];
+    return [record.message ? { ...record, message } : message];
   });
   return changed ? result : messages;
 }
 
 const DEFAULT_BEHAVIOR_SECTIONS = new Set([
-  'intro', 'system', 'bare', 'tone', 'doing_tasks', 'actions', 'communication', 'pronouns',
-  'action_caution', 'task_continuity', 'fable_identity', 'llm_rnd_capabilities',
+  'intro', 'system', 'bare', 'tone', 'doing_tasks', 'communication', 'pronouns',
+  'task_continuity', 'fable_identity', 'llm_rnd_capabilities',
   'brief', 'focus_mode', 'act_dont_rederive', 'delivering_work_max', 'overcorrection',
   'subagent_steer_delegation', 'opus5_reduced_delegation', 'original_games',
   'heron_brook', 'brook_heron', 'finishing_work', 'notes_and_feedback',
@@ -270,7 +283,7 @@ function splitApplicationSections(text, rules, customPrompt) {
   let cursor = 0, search = 0, owned = 0, current = 0, unframed = false, start;
   while ((start = text.indexOf(CUSTOM_PROMPT_PREFIX, search)) >= 0) {
     search = start + CUSTOM_PROMPT_PREFIX.length;
-    if (start > 0 && text.slice(start - 2, start) !== '\n\n' && text.slice(start - 4, start) !== '\r\n\r\n') continue;
+    if (start > 0 && text[start - 1] !== '\n') continue;
     // A quoted marker alone does not establish ownership; only the policy line does.
     const lineEnd = text.indexOf('\n', search);
     const metadata = lineEnd < 0 ? undefined : text.slice(search, lineEnd).match(/^<!-- clawgod:assembly-policy (\[.*\]) -->\r?$/);
@@ -337,14 +350,17 @@ function finalizeSystemRequest(request, options) {
     throw new Error('[clawgod] Unsupported Messages request body');
   }
   const tools = brandToolDefinitions(body.tools);
+  // A summary written in this session is sent from memory before any later
+  // transcript read could normalize it.
+  const messages = Array.isArray(body.messages) ? cleanSummaryMessages(body.messages, options) : body.messages;
   // A continue request inherits the system prefix from its create request on the server.
   // Re-inserting it into a delta would change the inherited prefix and defeat thread caching.
   if (body.thread !== undefined) {
     if (!body.thread || !['create', 'continue', 'continue_no_save'].includes(body.thread.type)) {
       throw new Error('[clawgod] Unsupported Messages thread type');
     }
-    if (body.thread.type !== 'create') return tools === body.tools ? request : {
-      ...request, body: serialized ? JSON.stringify({ ...body, tools }) : { ...body, tools },
+    if (body.thread.type !== 'create' && body.system == null) return tools === body.tools && messages === body.messages ? request : {
+      ...request, body: serialized ? JSON.stringify({ ...body, tools, messages }) : { ...body, tools, messages },
     };
   }
   const system = body.system;
@@ -368,9 +384,16 @@ function finalizeSystemRequest(request, options) {
     if (!ruleBlock || !ruleBlock.cache_control && block.cache_control) ruleBlock = block;
     return [];
   });
-  if (owned === 1 && current === 1 && !changed && tools === body.tools) return request;
-  body = { ...body, ...(tools !== body.tools && { tools }),
-    system: owned === 1 && current === 1 && !changed ? system : [{ ...ruleBlock, type: 'text', text: rules }, ...retained] };
+  const headerFirst = retained[0]?.text.startsWith('x-anthropic-billing-header:');
+  const keepSystem = owned === 1 && current === 1 && !changed &&
+    (!headerFirst || blocks[0]?.text.startsWith('x-anthropic-billing-header:'));
+  if (keepSystem && tools === body.tools && messages === body.messages) return request;
+  if (!keepSystem) {
+    // The native billing header must stay first, even when bare mode skips composition.
+    retained.splice(headerFirst ? 1 : 0, 0, { ...ruleBlock, type: 'text', text: rules });
+  }
+  body = { ...body, ...(tools !== body.tools && { tools }), ...(messages !== body.messages && { messages }),
+    system: keepSystem ? system : retained };
   return { ...request, body: serialized ? JSON.stringify(body) : body };
 }
 
@@ -407,6 +430,6 @@ function validateExtraBody(body) {
 export {
   rewritePromptAssembly,
   cleanPromptIdentity, prepareIdentityTemplate, cleanSummaryContent, cleanSummaryMessages,
-  brandApplicationText, brandApplicationPattern, matchesApplicationText,
+  brandApplicationText, brandApplicationPattern, matchesApplicationText, cleanApplicationContext,
   filterDefaultPromptSections, refreshPromptSnapshot, finalizeSystemRequest, validateExtraBody,
 };

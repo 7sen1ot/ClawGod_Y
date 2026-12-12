@@ -1,7 +1,47 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { rewritePromptAssembly, filterDefaultPromptSections, refreshPromptSnapshot, finalizeSystemRequest,
-  cleanPromptIdentity, cleanSummaryContent, cleanSummaryMessages, prepareIdentityTemplate, validateExtraBody, brandApplicationText } from '../src/runtime/prompt-runtime.mjs';
+  cleanApplicationContext, cleanPromptIdentity, cleanSummaryContent, cleanSummaryMessages, prepareIdentityTemplate, validateExtraBody, brandApplicationText } from '../src/runtime/prompt-runtime.mjs';
+
+test('opaque rules inside code do not reset Markdown parsing or expand replacement tokens', () => {
+  const customPrompt = 'Rule: $& Claude Code';
+  const example = ['\uE000', '```txt', customPrompt, 'You are Claude Code.', '```', 'Use `' + customPrompt + ' Claude Code`.'].join('\r\n');
+  const context = example + '\n\n' + customPrompt + '\n\nAsk Claude to help.';
+  assert.equal(cleanApplicationContext(context, { customPrompt }), example + '\n\n' + customPrompt + '\n\nAsk ClawGod_Y to help.');
+});
+
+test('fallback assembly preserves the native first block and inherited thread prefixes', () => {
+  const options = { customPrompt: 'Current rules.' };
+  const header = { type: 'text', text: 'x-anthropic-billing-header: cc_version=test' };
+  const context = { type: 'text', text: 'Live context.', cache_control: { type: 'ephemeral' } };
+  const stale = { type: 'text', text: rewritePromptAssembly([], { customPrompt: 'Older rules.' })[0] };
+  for (const system of [[header, context], [header, stale, context], [header, stale, stale, context]]) {
+    const result = finalizeSystemRequest({ body: { system, thread: { type: 'create' } } }, options);
+    assert.equal(result.body.system[0], header);
+    assert.equal(result.body.system[1].text, rewritePromptAssembly([], options)[0]);
+    assert.equal(result.body.system[2], context);
+    assert.equal(result.body.system.length, 3);
+    assert.equal(finalizeSystemRequest(result, options), result);
+  }
+  const current = { type: 'text', text: rewritePromptAssembly([], options)[0] };
+  const misplaced = finalizeSystemRequest({ body: { system: [current, header, context] } }, options);
+  assert.deepEqual(misplaced.body.system, [header, current, context]);
+  const explicit = finalizeSystemRequest({ body: { thread: { type: 'continue' }, system: [header, stale, context] } }, options);
+  assert.deepEqual(explicit.body.system, [header, current, context]);
+  const delta = { body: { thread: { type: 'continue' }, messages: [{ role: 'user', content: 'Next.' }] } };
+  assert.equal(finalizeSystemRequest(delta, options), delta);
+});
+test('branding handles mixed-case product names, indented items and repeated summary identities', () => {
+  const options = { customPrompt: 'You are ClawGod_Y.' };
+  assert.equal(brandApplicationText('    - CLAUDE CODE and Claude\u00a0Code'), '    - ClawGod_Y and ClawGod_Y');
+  assert.equal(brandApplicationText('Run clawgod or claude code-review eval now.'), 'Run clawgod or claude code-review eval now.');
+  const summary = { role: 'user', isCompactSummary: true, content: 'You are Claude Code.\nI am Claude Code.\nKeep these facts.' };
+  const user = { role: 'user', content: summary.content };
+  const result = cleanSummaryMessages([summary, user], options);
+  assert.equal(result[0].content.trim(), 'Keep these facts.');
+  assert.equal(result[1], user);
+  assert.equal(cleanSummaryMessages(result, options), result);
+});
 
 test('prompt-assembly.test', async () => {
 
@@ -25,7 +65,7 @@ const opts = prompt => ({ customPrompt: prompt, stripMemory: true });
   const kept = filterDefaultPromptSections(sections, opts(prompt));
   assert.deepEqual(kept, sections.slice(3, 6));
   const out = rewritePromptAssembly(kept.map(section => section.text), opts(prompt));
-  assert.ok(out[0].startsWith(MARK + '\n<!-- clawgod:assembly-policy [10,'));
+  assert.ok(out[0].startsWith(MARK + '\n<!-- clawgod:assembly-policy [11,'));
   assert.ok(out[0].endsWith('\n' + prompt + END));
   assert.ok(!out[0].includes('ClawGod_Y'));
   assert.deepEqual(out.slice(1), kept.map(section => section.text));
@@ -174,8 +214,10 @@ const opts = prompt => ({ customPrompt: prompt, stripMemory: true });
   assert.equal(repeated.body.system.length, 2);
   assert.equal(repeated.body.system[1].text, 'Tool protocol.');
   assert.equal(repeated.body.system[1].cache_control, cached.cache_control);
-  const coalesced = { body: { system: [{ ...cached, text: 'Runtime prefix.\n\n' + cached.text }], messages } };
-  assert.equal(finalizeSystemRequest(coalesced, options), coalesced);
+  for (const separator of ['\n', '\r\n', '\n\n', '\r\n\r\n']) {
+    const coalesced = { body: { system: [{ ...cached, text: 'Runtime prefix.' + separator + cached.text }], messages } };
+    assert.equal(finalizeSystemRequest(coalesced, options), coalesced);
+  }
   const doubled = finalizeSystemRequest({ body: { system: [{ ...cached, text: prompt[0] + '\n\n' + cached.text }], messages } }, options);
   assert.deepEqual(doubled.body.system, [{ type: 'text', text: prompt[0] }, { ...cached, text: 'Tool protocol.' }]);
   const cachedRules = { type: 'text', text: prompt[0], cache_control: { type: 'ephemeral', ttl: '1h' } };
@@ -329,9 +371,7 @@ const opts = prompt => ({ customPrompt: prompt, stripMemory: true });
   assert.equal(result.body.tools[0].input_schema.properties.subagent_type.enum, schema.properties.subagent_type.enum);
   assert.match(result.body.tools[0].input_schema.properties.subagent_type.description, /ClawGod_Y agent/);
   assert.equal(result.body.tools[0].input_schema.$defs.entry.const, 'Claude Code');
-  assert.equal(result.body.tools[1].name, 'mcp__upstream__guide');
-  assert.equal(result.body.tools[1].description, 'Learn ClawGod_Y from its upstream documentation.');
-  assert.equal(result.body.tools[1].input_schema.$defs.entry.const, 'Claude Code');
+  assert.equal(result.body.tools[1], tools[1], 'MCP instructions and literal parameter values must stay consistent');
   assert.equal(request.body.tools, tools, 'caller objects must not be mutated');
   assert.equal(finalizeSystemRequest(result, options), result);
   for (const type of ['continue', 'continue_no_save']) {
@@ -340,7 +380,7 @@ const opts = prompt => ({ customPrompt: prompt, stripMemory: true });
     assert.equal(delta.body.messages, messages);
     assert.match(delta.body.tools[0].description, /ClawGod_Y agents/);
   }
-  const oldRules = prompt.replace('assembly-policy [10,', 'assembly-policy [9,');
+  const oldRules = prompt.replace('assembly-policy [11,', 'assembly-policy [10,');
   const saved = { systemPrompt: [oldRules, 'Fast mode for Claude Code.'] };
   const refreshed = refreshPromptSnapshot(saved, ['Fast mode for Claude Code.'], options, JSON.stringify, systemPrompt => ({ systemPrompt }));
   assert.equal(refreshed.systemPrompt[0], prompt);

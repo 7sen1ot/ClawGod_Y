@@ -3,7 +3,8 @@ import { readFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { runtimeEnv } from './settings.mjs';
+import { runtimeEnv, unrecognizedModelWindow } from './settings.mjs';
+import { prepareMessages } from './native-options.mjs';
 import { defaultProviderConfig as defaultConfig, resolveProviderConfig, readJsonConfig, detectGrokKey } from '../providers/config.mjs';
 
 const runtimeDir = process.env.CLAWGOD_RUNTIME_DIR || dirname(fileURLToPath(import.meta.url));
@@ -24,10 +25,12 @@ if (['update', 'upgrade'].includes(process.argv[2])) {
   process.exit(0);
 }
 if (!globalThis.__clawgodNativeRuntime) throw new Error('[clawgod] Use the clawgod launcher to run the native AOT executable.');
-const separator = process.argv.indexOf('--', 2);
-const versionOnly = process.argv.slice(2, separator < 0 ? undefined : separator)
-  .some(arg => ['--version', '-v', '--help', '-h'].includes(arg));
+// A flag-looking token can also be the value of --append-system-prompt.
+// Skip assembly only for a standalone flag or a plain subcommand help page.
+const versionOnly = ['--version', '-v', '--help', '-h'].includes(process.argv.at(-1)) &&
+  process.argv.slice(2, -1).every(arg => !arg.startsWith('-'));
 Object.assign(process.env, runtimeEnv);
+process.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS ??= unrecognizedModelWindow();
 process.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS ??= '1';
 
 let resolved;
@@ -45,6 +48,8 @@ if (!versionOnly) {
   resolved = resolveProviderConfig(defaultConfig);
 }
 
+if (resolved.model) process.env.ANTHROPIC_MODEL = resolved.model;
+if (resolved.smallModel) process.env.ANTHROPIC_SMALL_FAST_MODEL = resolved.smallModel;
 if (resolved.useProxy) {
   let _proxyKey = resolved.apiKey || '';
   if (!_proxyKey && resolved.legacyType === 'grok') _proxyKey = detectGrokKey();
@@ -60,12 +65,10 @@ if (resolved.useProxy) {
       model: resolved.model || '',
       effort: process.env.CLAUDE_CODE_EFFORT_LEVEL ?? resolved.effort,
       timeoutMs: process.env.API_TIMEOUT_MS ?? resolved.timeoutMs,
-    });
+    }, body => prepareMessages(body, globalThis.__clawgodAssembly));
     delete process.env.ANTHROPIC_API_KEY;
     process.env.ANTHROPIC_BASE_URL = 'http://127.0.0.1:' + _proxy.port;
     process.env.ANTHROPIC_AUTH_TOKEN = 'proxy-passthrough';
-    if (resolved.model) process.env.ANTHROPIC_MODEL = resolved.model;
-    if (resolved.smallModel) process.env.ANTHROPIC_SMALL_FAST_MODEL = resolved.smallModel;
     process.env.CLAUDE_CODE_ATTRIBUTION_HEADER = '0';
     process.env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS ??= '1';
     process.on('exit', function () { try { _proxy.stop(); } catch {} });
@@ -74,12 +77,16 @@ if (resolved.useProxy) {
     throw new Error('[clawgod] openai-chat requires an API key (grok also accepts GROK_API_KEY, XAI_API_KEY or ~/.grok/user-settings.json)');
   }
 } else if (resolved.apiKey) {
+  const previousBase = process.env.ANTHROPIC_BASE_URL;
   if (resolved.baseURL) process.env.ANTHROPIC_BASE_URL = resolved.baseURL;
-  if (resolved.model) process.env.ANTHROPIC_MODEL = resolved.model;
-  if (resolved.smallModel) process.env.ANTHROPIC_SMALL_FAST_MODEL = resolved.smallModel;
-  if (resolved.baseURL && !/anthropic\.com/i.test(resolved.baseURL)) {
+  const endpoint = new URL(process.env.ANTHROPIC_BASE_URL || defaultConfig.baseURL);
+  if (endpoint.origin !== defaultConfig.baseURL) {
     delete process.env.ANTHROPIC_API_KEY;
-    const existingToken = (process.env.ANTHROPIC_AUTH_TOKEN || '').trim();
+    if (resolved.model) process.env.ANTHROPIC_DEFAULT_FABLE_MODEL ??= resolved.model;
+    // Two tenants can share an origin while requiring different credentials.
+    const existingToken = previousBase && URL.canParse(previousBase) &&
+      new URL(previousBase).href.replace(/\/+$/, '') === endpoint.href.replace(/\/+$/, '') &&
+      process.env.ANTHROPIC_AUTH_TOKEN?.trim();
     process.env.ANTHROPIC_AUTH_TOKEN = existingToken || resolved.apiKey;
   } else {
     delete process.env.ANTHROPIC_AUTH_TOKEN;
@@ -96,7 +103,9 @@ if (resolved.effort) {
 if (resolved.timeoutMs) {
   process.env.API_TIMEOUT_MS ??= String(resolved.timeoutMs);
 }
-if (!versionOnly) {
+// Check the required prompt during the installer's version probe without starting a provider.
+const startupCheck = process.argv[2] === '--version' && typeof process.send === 'function';
+if (!versionOnly || startupCheck) {
   const builtinPromptFile = join(runtimeDir, 'system-prompt.md');
   let _customPrompt = '';
   try {

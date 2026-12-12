@@ -1,9 +1,130 @@
 import { readNativeExecutable, readCompiledImage, readCompiledProgram } from './executable.mjs';
+import { cleanBuiltinPromptLiteral } from '../runtime/prompt-policy.mjs';
 import { brandApplicationText, prepareIdentityTemplate } from '../runtime/prompt-runtime.mjs';
 
 function fail(message) { throw new Error(`[clawgod] AOT patch: ${message}`); }
 
 const align = (value, alignment) => Math.ceil(value / alignment) * alignment;
+
+// Module/export names can live in Bun's prefix-coded text table, unlike the
+// materialized prompt literals below. Resolve optional native modules by
+// export name rather than version-specific chunk filenames.
+function nativeModuleBindings(image) {
+  const program = image.readUInt32LE(288);
+  if (!program) return {};
+  const programSize = image.readUInt32LE(292);
+  slice(image, program, programSize);
+  const section = id => slice(image, image.readUInt32LE(112 + id * 8), image.readUInt32LE(116 + id * 8));
+  const words = section(11), listed = section(12), text = section(13), headers = section(17), constants = section(15);
+  const base = image.readUInt32LE(556), count = image.readUInt32LE(564), codedCount = image.readUInt32LE(568);
+  const range = at => {
+    const word = listed.readUInt32LE(at * 4);
+    return word & 255 ? [word >>> 8, word & 255] : [listed.readUInt32LE(at * 4 + 4), listed.readUInt32LE(at * 4 + 8)];
+  };
+  const view = (offset, length, wide) => slice(text, offset, length * (wide ? 2 : 1)).toString(wide ? 'utf16le' : 'latin1');
+  const header = number => {
+    if (image[93] === 0) {
+      const at = number * 24, length = headers.readUInt32LE(at + 4), flags = headers.readUInt32LE(at + 16);
+      const address = image.readBigUInt64LE(56) + BigInt(image.readUInt32LE(112 + 13 * 8));
+      return view(Number(headers.readBigUInt64LE(at + 8) - address), length, !(flags & 4));
+    }
+    const word = headers.readUInt32LE(number * 8), flags = headers.readUInt32LE(number * 8 + 4);
+    const [offset, length] = word & 255 ? [word >>> 8, word & 255] : range(word >>> 8);
+    return view(offset, length, flags & 0x1000000);
+  };
+  const codedBytes = words.subarray(count * 4), groups = new Map();
+  const punctuation = [0, 46, 40, 41, 95, 36, 32, 34, 39, 91, 93];
+  const codeOf = byte => {
+    if (byte >= 97 && byte <= 122) return byte - 97;
+    if (byte >= 65 && byte <= 90) return 26;
+    if (byte >= 48 && byte <= 57) return 27;
+    const at = punctuation.indexOf(byte);
+    return at >= 0 ? 28 + at : 39;
+  };
+  const coded = number => {
+    if (number >= codedCount) fail('coded module name is out of bounds');
+    const group = number >>> 3;
+    if (!groups.has(group)) {
+      const index = codedBytes.readUInt32LE(41 * 4) >>> 6;
+      const first = index + Math.ceil(codedCount / 8) * 4;
+      let bit = (first + codedBytes.readUInt32LE(index + group * 4)) * 8;
+      const peek = size => {
+        let value = 0;
+        for (let k = 0; k < size; k++) value = value * 2 + (codedBytes[(bit + k) >>> 3] >>> (7 - ((bit + k) & 7)) & 1);
+        return value;
+      };
+      const read = code => {
+        const place = codedBytes.readUInt32LE(code * 4), offset = place >>> 6, bits = 64 - (place & 63);
+        const entry = codedBytes.readUInt16LE(offset + peek(bits) * 2);
+        let length = entry >>> 8, byte = entry & 255;
+        if (!length) {
+          const end = offset + 2 ** bits * 2, next = peek(15);
+          let firstWord = codedBytes.readUInt16LE(end), bytes = end + 19 + codedBytes.readUInt16LE(end + 2);
+          for (let size = bits + 1; size <= 15; size++) {
+            const word = next >>> (15 - size), entries = codedBytes[end + 3 + size];
+            if (word - firstWord < entries) { length = size; byte = codedBytes[bytes + word - firstWord]; break; }
+            bytes += entries; firstWord = (firstWord + entries) * 2;
+          }
+          if (!length) fail('invalid coded module name');
+        }
+        bit += length;
+        if (bit > codedBytes.length * 8) fail('truncated coded module name');
+        return byte;
+      };
+      const values = [];
+      let bytes = [];
+      for (let k = 0; k < 8 && group * 8 + k < codedCount; k++) {
+        if (k) bytes = bytes.slice(0, read(40));
+        let previous = bytes.at(-1) ?? 0, byte;
+        while ((byte = read(codeOf(previous))) !== 0) { bytes.push(byte); previous = byte; }
+        values.push(Buffer.from(bytes).toString('latin1'));
+      }
+      groups.set(group, values);
+    }
+    return groups.get(group)[number & 7];
+  };
+  const string = number => {
+    if (number < base) return header(number);
+    if (number - base >= count) return coded(number - base - count);
+    const word = words.readUInt32LE((number - base) * 4);
+    if (!(word & 0x8000000)) return header(word & 0xffffff);
+    if (word & 0x80000000) {
+      if (!(word & 0x20000000)) return coded(word & 0xffffff);
+      const constant = constants.readUInt32LE((word & 0xffffff) * 4);
+      return view(constant >>> 7, constant & 127, false);
+    }
+    const [offset, length] = range(word & 0xffffff);
+    return view(offset, length, word & 0x1000000);
+  };
+  const table = (id, stride) => {
+    const at = 68 + id * 8;
+    if (at + 8 > programSize) fail('truncated native module directory');
+    const offset = image.readUInt32LE(program + at), count = image.readUInt32LE(program + at + 4);
+    if (offset + count * stride > programSize) fail('native module table is out of bounds');
+    return { offset: program + offset, count };
+  };
+  const modules = table(66, 40), exports = table(74, 8);
+  const wanted = new Map([['commandsShippedUnderAnyGate', 'commands'], ['getRegistryTools', 'tools'], ['AnthropicFoundry', 'sdk']]);
+  const bindings = {};
+  for (let number = 0; number < modules.count; number++) {
+    const at = modules.offset + number * 40, first = image.readUIntLE(at + 24, 3);
+    const last = number + 1 < modules.count ? image.readUIntLE(at + 64, 3) : exports.count;
+    if (first > last || last > exports.count) fail('invalid native module export range');
+    for (let entry = first; entry < last; entry++) {
+      const name = image.readUInt32LE(exports.offset + entry * 8) & 0xffffff;
+      const key = wanted.get(string(name));
+      if (!key) continue;
+      // Library modules have a supported bridge for calls from preload code.
+      // Expose this factory only; executable function bindings stay read-only.
+      image.writeUInt16LE(image.readUInt16LE(at + 12) | 0x4000, at + 12);
+      bindings[key] = string(image.readUInt32LE(at));
+      wanted.delete(string(name));
+      if (!wanted.size) return bindings;
+    }
+  }
+  console.warn(`[clawgod] Optional native exports unavailable: ${[...wanted.keys()].join(', ')}`);
+  return bindings;
+}
 
 function replacePayload(original, section, payload) {
   const data = Buffer.alloc(8 + payload.length);
@@ -153,7 +274,8 @@ export function enableAotPreload(original, preloadPath) {
     }
   }
   const literal = JSON.stringify(preloadPath).replace(/[\u007f-\uffff]/g, character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`);
-  const source = Buffer.from(`await import(process.getBuiltinModule('url').pathToFileURL(${literal}).href);\0`);
+  const bindings = JSON.stringify(nativeModuleBindings(image)).replace(/[\u007f-\uffff]/g, character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  const source = Buffer.from(`globalThis.__clawgodNativeModules=${bindings};await import(process.getBuiltinModule('url').pathToFileURL(${literal}).href);\0`);
   const name = Buffer.from(virtualName + '\0');
   const argv = Buffer.from(`${originalArgv} --preload=${virtualName}\0`);
   // The original image and every existing payload offset stay in place.
@@ -199,7 +321,7 @@ function imageStrings(image) {
   if (records.length % recordSize || words.length < wordCount * 4 || constants.length % 4 || placedCount * 8 > constants.length) fail('invalid string table sizes');
   const constantCount = constants.length / 4 - placedCount;
   const strings = new Map();
-  const add = (offset, length, wide, setLength, setHash, setOffset) => {
+  const add = (offset, length, wide, setLength, setHash, setOffset, maxLength = 0xffffffff) => {
     if (!length) return;
     const bytes = slice(text, offset, length * (wide ? 2 : 1));
     const key = `${offset}:${length}:${wide}`;
@@ -208,20 +330,20 @@ function imageStrings(image) {
       entry = { offset, length, wide, text: bytes.toString(wide ? 'utf16le' : 'latin1'), references: [] };
       strings.set(key, entry);
     }
-    entry.references.push({ setLength, setHash, setOffset });
+    entry.references.push({ setLength, setHash, setOffset, maxLength });
   };
   const range = number => {
     const at = number * 4;
     slice(listed, at, 4);
     const word = listed.readUInt32LE(at), length = word & 255;
-    if (length) return { offset: word >>> 8, length, hashAt: at + 4,
+    if (length) return { offset: word >>> 8, length, hashAt: at + 4, maxLength: 255,
       setLength: next => listed.writeUInt32LE(((listed.readUInt32LE(at) & 0xffffff00) | next) >>> 0, at),
       setOffset: next => {
         if (next > 0xffffff) fail('relocated string exceeds compact offset');
         listed.writeUInt32LE(((next << 8) | (listed.readUInt32LE(at) & 255)) >>> 0, at);
       } };
     slice(listed, at, 12);
-    return { offset: listed.readUInt32LE(at + 4), length: listed.readUInt32LE(at + 8), hashAt: at + 12,
+    return { offset: listed.readUInt32LE(at + 4), length: listed.readUInt32LE(at + 8), hashAt: at + 12, maxLength: 0xffffffff,
       setLength: next => listed.writeUInt32LE(next, at + 8),
       setOffset: next => listed.writeUInt32LE(next, at + 4) };
   };
@@ -242,14 +364,14 @@ function imageStrings(image) {
     const word = records.readUInt32LE(at), flags = records.readUInt32LE(at + 4);
     if (!flags) continue;
     const length = word & 255;
-    const r = length ? { offset: word >>> 8, length,
+    const r = length ? { offset: word >>> 8, length, maxLength: 255,
       setLength: next => records.writeUInt32LE(((records.readUInt32LE(at) & 0xffffff00) | next) >>> 0, at),
       setOffset: next => {
         if (next > 0xffffff) fail('relocated string exceeds compact offset');
         records.writeUInt32LE(((next << 8) | (records.readUInt32LE(at) & 255)) >>> 0, at);
       } } : range(word >>> 8);
     add(r.offset, r.length, !!(flags & 0x1000000), r.setLength,
-      hash => records.writeUInt32LE(((flags & 0xff000000) | hash) >>> 0, at + 4), r.setOffset);
+      hash => records.writeUInt32LE(((flags & 0xff000000) | hash) >>> 0, at + 4), r.setOffset, r.maxLength);
   }
   const addWord = word => {
     // Coded texts have no independent storage and cannot be edited in place.
@@ -257,7 +379,7 @@ function imageStrings(image) {
     const r = range(word & 0xffffff);
     if (word & 0x20000000) slice(listed, r.hashAt, 4);
     add(r.offset, r.length, !!(word & 0x1000000), r.setLength,
-      word & 0x20000000 ? hash => listed.writeUInt32LE(hash, r.hashAt) : null, r.setOffset);
+      word & 0x20000000 ? hash => listed.writeUInt32LE(hash, r.hashAt) : null, r.setOffset, r.maxLength);
   };
   for (let at = 0; at < wordCount * 4; at += 4) addWord(words.readUInt32LE(at));
   for (let index = 0; index < placedCount; index++) {
@@ -268,51 +390,116 @@ function imageStrings(image) {
       next => {
         if (next > 0x1ffffff) fail('relocated string exceeds constant offset');
         constants.writeUInt32LE(((next << 7) | (constants.readUInt32LE(at) & 127)) >>> 0, at);
-      });
+      }, 127);
   }
   for (let at = placedCount * 4; at < constantCount * 4; at += 4) addWord(constants.readUInt32LE(at));
   return { text, strings: [...strings.values()] };
 }
 
-export function patchAotIdentities(original) {
+export function patchAotIdentities(original) { return patchAotText(original, false); }
+export function patchAotBranding(original) { return patchAotText(original, true); }
+
+function patchAotText(original, brandingOnly) {
   const binary = Buffer.from(original), { payload, offsets } = readNativeExecutable(binary);
   const { text, strings } = imageStrings(readCompiledImage(payload, offsets));
   const changes = new Map();
-  const labels = [];
+  // These are looked up outside the application. They must keep the spelling
+  // used by the OS, the certificate issuer, or the other end of the protocol.
+  const identifiers = new Set([
+    'Claude Code Signed Cache Issuing CA', 'Claude Code-device-keys', ';Claude Code;',
+    'Claude Code JetBrains Plugin', 'Claude Code URL Handler', 'Claude Code URL Handler.app',
+    'Claude Code Browser Extension Native Host', 'Claude Code Android Emulator', 'Claude Code iOS Simulator',
+    '@Claude Code', "Drafted from the user's local Claude Code sessions in the folder “",
+    "Drafted in the user's Claude Code cloud session in the folder ",
+    "setup proposal drafted from the user's local Claude Code work",
+    "setup proposal drafted in the user's Claude Code cloud session",
+  ]);
+  const isProse = value => !identifiers.has(value) &&
+    !/^\s*(?:[\^$]|@internal\b|#!|\/\/|\/\*|\[Unit\]|name: [^\n]+\n\non:|(?:const|let|var|function|import|export)\b|['"]use strict['"]|\(\(intoEnvironment|\|\| \{)|\\[bBdDsSwW.(\[]|\(\?[=:!<]/.test(value);
   let sdk = 0, version;
+  const identity = text => prepareIdentityTemplate(text, 'system', { customPrompt: 'runtime' });
   for (const entry of strings) {
-    let next;
-    if (entry.text === "You are a Claude agent, built on Anthropic's Claude Agent SDK.") {
-      sdk++; next = prepareIdentityTemplate(entry.text, 'system', { customPrompt: 'runtime' });
-    } else if (entry.text.startsWith("You are Claude Code, Anthropic's official CLI for Claude")) {
-      next = prepareIdentityTemplate(entry.text, 'system', { customPrompt: 'runtime' });
-    } else if (/^\d+\.\d+\.\d+ \(Claude Code\)$/.test(entry.text)) {
+    const value = entry.text;
+    let next = value;
+    if (value === "You are a Claude agent, built on Anthropic's Claude Agent SDK.") {
+      sdk++;
+      if (!brandingOnly) next = identity(value);
+    } else if (/^You are (?:an? [a-z -]+? for )?Claude Code, Anthropic's official CLI for Claude[.,]/.test(value)) {
+      next = brandingOnly ? brandApplicationText(value) : identity(value);
+    } else if (/^\d+\.\d+\.\d+ \((?:Claude Code|ClawGod_Y)\)$/.test(value)) {
       if (version) fail('multiple native version labels');
-      version = entry.text.split(' ')[0]; next = entry.text.replace('(Claude Code)', '(ClawGod_Y)');
-    } else if (['Claude Code', 'Claude Code version', 'Welcome to Claude Code', "Claude Code can't start"].includes(entry.text)) {
-      labels.push(entry);
+      version = value.split(' ')[0]; next = value.replace('(Claude Code)', '(ClawGod_Y)');
+    } else if (!brandingOnly && value.startsWith('You are Claude. The record below is your own conversation')) {
+      next = identity(value);
+    } else if (value.includes('Claude Code')) {
+      // These instruction templates include embedded examples and escaped
+      // characters. Only their headings, prose and comments carry the brand.
+      if (/^(?:You are a status line setup agent for |## Hooks Configuration\n|\nDetect:\n|\n- Do not make up information )/.test(value)) {
+        next = value.replaceAll('Claude Code', 'ClawGod_Y');
+      } else if (isProse(value)) {
+        next = brandApplicationText(value, true);
+      }
     }
-    if (next !== undefined && next !== entry.text) changes.set(entry, next.trim() ? next : '  ');
+    // Built-in instructions keep their safety policy in their own literals.
+    // The cleanup only shortens, so it never needs storage a longer label would.
+    if (!brandingOnly && next === value) next = cleanBuiltinPromptLiteral(value);
+    if (next !== value && (next.length > value.length || !entry.wide && /[^\x00-\xff]/.test(next))) next = value;
+    if (next !== value) changes.set(entry, next.trim() && next.length >= 2 ? next : '  ');
   }
-  if (sdk !== 1 || !version) fail('native SDK identity or version anchor is missing');
-  const overlaps = entry => strings.some(other => other !== entry &&
-    other.offset < entry.offset + entry.length * (entry.wide ? 2 : 1) &&
-    other.offset + other.length * (other.wide ? 2 : 1) > entry.offset);
-  // Shortened identities provide storage for labels whose old text is shared.
-  // Rebind only the label's references, leaving every other view of the old text intact.
-  const free = [...changes].filter(([entry]) => !overlaps(entry)).map(([entry, next]) => ({
-    start: entry.offset + next.length * (entry.wide ? 2 : 1),
-    end: entry.offset + entry.length * (entry.wide ? 2 : 1),
-  }));
-  for (const entry of labels) {
-    const next = brandApplicationText(entry.text);
-    if (!overlaps(entry)) { changes.set(entry, next); continue; }
-    const size = next.length * (entry.wide ? 2 : 1);
-    const slot = free.find(slot => align(slot.start, entry.wide ? 2 : 1) + size <= slot.end);
-    if (!slot) fail('native branding storage is unavailable');
-    const offset = align(slot.start, entry.wide ? 2 : 1);
-    changes.set(entry, { text: next, offset });
-    slot.start = offset + size;
+  if (!brandingOnly && sdk !== 1 || !version) fail('native SDK identity or version anchor is missing');
+
+  // Bun stores short labels as slices of longer literals. Work on each range
+  // once, then point the slices at their new positions in the branded text.
+  const width = entry => entry.wide ? 2 : 1;
+  const end = entry => entry.offset + entry.length * width(entry);
+  strings.sort((a, b) => a.offset - b.offset || end(b) - end(a));
+  const shared = [], free = [], longer = [];
+  for (let i = 0; i < strings.length;) {
+    const root = strings[i++];
+    let stop = end(root);
+    const start = i;
+    while (i < strings.length && strings[i].offset < stop) stop = Math.max(stop, end(strings[i++]));
+    if (i !== start) {
+      const group = strings.slice(start - 1, i);
+      if (group.some(entry => changes.has(entry))) shared.push(group);
+    } else if (changes.get(root)?.length > root.length) {
+      longer.push(root);
+    } else if (changes.has(root)) {
+      free.push({ start: root.offset + changes.get(root).length * width(root), end: stop });
+    }
+  }
+  const place = (entry, value) => {
+    const size = width(entry);
+    const slot = free.find(s => align(s.start, size) + value.length * size <= s.end);
+    if (!slot) return;
+    const offset = align(slot.start, size);
+    slot.start = offset + value.length * size;
+    return { text: value, offset };
+  };
+  for (const entry of longer) {
+    const moved = place(entry, changes.get(entry));
+    if (!moved) fail('native branding storage is unavailable for a longer label');
+    changes.set(entry, moved);
+  }
+  for (const [root, ...parts] of shared) {
+    const next = changes.get(root) ?? root.text;
+    const slices = parts.map(part => {
+      const value = changes.get(part) ?? part.text;
+      const original = (part.offset - root.offset) / width(root);
+      const at = part.wide !== root.wide ? -1 : next.startsWith(value, original) ? original : next.indexOf(value);
+      return { part, value, at };
+    });
+    // Where the original held a distinct substring that disappeared, moving
+    // the parent alone is enough if all its readers are unchanged.
+    if (slices.some(s => s.at < 0) && changes.has(root) && !parts.some(part => changes.has(part))) {
+      const moved = place(root, next);
+      if (moved) { changes.set(root, moved); continue; }
+    }
+    for (const { part, value, at } of slices) {
+      const target = at < 0 ? place(part, value) : { text: value, offset: root.offset + at * width(root) };
+      if (!target) fail('native branding storage is unavailable for a shared label');
+      if (target.offset !== part.offset || value !== part.text) changes.set(part, target);
+    }
   }
   applyStringChanges(text, strings, changes);
   return { binary, version, replacements: changes.size };
@@ -325,22 +512,27 @@ function applyStringChanges(text, strings, changes) {
     const next = changes.get(entry);
     return typeof next === 'string' ? { text: next, offset: entry.offset } : next ?? { text: entry.text, offset: entry.offset };
   };
+  const staged = Buffer.from(text);
   for (const [entry] of changes) {
     const { text: next, offset } = replacement(entry);
-    if (next.length < 2 || next.length > entry.length || !entry.wide && /[^\x00-\xff]/.test(next)) {
-      fail(`replacement does not fit native string allocation (${next.length}/${entry.length} UTF-16 units)`);
+    if (!next.length || offset === entry.offset && next.length > entry.length ||
+        entry.references.some(reference => next.length > reference.maxLength) ||
+        !entry.wide && /[^\x00-\xff]/.test(next)) {
+      fail('replacement does not fit native string allocation');
     }
     const end = offset + next.length * (entry.wide ? 2 : 1);
     if (offset < 0 || end > text.length) fail('replacement exceeds native text storage');
-    if (strings.some(other => {
-      if (other === entry) return false;
-      const value = replacement(other);
-      return value.offset < end && value.offset + value.text.length * (other.wide ? 2 : 1) > offset;
-    })) fail('replacement overlaps another native literal');
+    staged.write(next, offset, entry.wide ? 'utf16le' : 'latin1');
   }
+  for (const entry of strings) {
+    const { text: next, offset } = replacement(entry);
+    if (staged.toString(entry.wide ? 'utf16le' : 'latin1', offset, offset + next.length * (entry.wide ? 2 : 1)) !== next) {
+      fail('replacement overlaps another native literal');
+    }
+  }
+  staged.copy(text);
   for (const [entry] of changes) {
     const { text: next, offset } = replacement(entry);
-    Buffer.from(next, entry.wide ? 'utf16le' : 'latin1').copy(text, offset);
     const hash = stringHash(next);
     for (const reference of entry.references) {
       if (offset !== entry.offset) reference.setOffset(offset);

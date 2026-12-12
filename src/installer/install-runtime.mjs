@@ -124,7 +124,7 @@ export function installRuntime(version) {
     renameSync(temporaryLauncher, launcher);
     committed = true;
     updatePath();
-    console.log(`ClawGod_Y ${runtimeVersion.version} installed (Claude ${upstreamVersion}). Run clawgod.`);
+    console.log(`ClawGod_Y ${runtimeVersion.version} installed (native ${upstreamVersion}). Run clawgod.`);
   } catch (error) {
     if (snapshot && !committed && (replacing || moved.length)) {
       try {
@@ -145,7 +145,7 @@ export function installRuntime(version) {
     removeOwned(tmpdir(), basename(temporary));
     if (snapshot) {
       try { removeOwned(dirname(installDir), basename(snapshot)); }
-      catch { console.warn(`Could not remove the old runtime snapshot at ${snapshot}; close any running ClawGod process and remove it manually.`); }
+      catch { console.warn(`Could not remove the old runtime snapshot at ${snapshot}; close any running ClawGod_Y process and remove it manually.`); }
     }
   }
 }

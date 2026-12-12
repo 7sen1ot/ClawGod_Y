@@ -2,7 +2,35 @@ import assert from 'node:assert/strict';
 import { test } from 'bun:test';
 import * as proxyModule from '../src/providers/openai-proxy.mjs';
 
+import { prepareMessages } from '../src/runtime/native-options.mjs';
+
 const { startProxy } = proxyModule;
+
+test('stateless chat proxy includes the application prefix once for ordinary and inherited requests', async () => {
+  const seen = [];
+  const upstream = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(req) {
+    seen.push(await req.json());
+    return Response.json({ id: 'test', choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] });
+  } });
+  const assembly = { customPrompt: 'Fixture rules. 原生。', requireCustomPrompt: true };
+  const proxy = startProxy({ apiKey: 'test', baseURL: 'http://127.0.0.1:' + upstream.port + '/v1' },
+    body => prepareMessages(body, assembly));
+  try {
+    const messages = [{ role: 'user', content: 'Request' }];
+    for (const body of [{ messages }, prepareMessages({ messages }, assembly),
+      { messages, thread: { type: 'continue', previous_message_id: 'id' } }]) {
+      const response = await fetch('http://127.0.0.1:' + proxy.port + '/v1/messages/?beta=true', {
+        method: 'POST', body: JSON.stringify({ ...body, model: 'test' }),
+      });
+      assert.equal(response.status, 200);
+      await response.text();
+      const request = seen.at(-1);
+      assert.equal(request.messages[0].role, 'system');
+      assert.equal(request.messages[0].content.split(assembly.customPrompt).length, 2);
+      assert.deepEqual(request.messages.slice(1), messages);
+    }
+  } finally { proxy.stop(); upstream.stop(true); }
+});
 
 test('Bun HTTP integration: tool round trip, streaming usage, errors, count and timeout', async () => {
   const calls = [];

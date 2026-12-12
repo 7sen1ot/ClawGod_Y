@@ -8,9 +8,10 @@ if (!native || extra.length || !Number.isInteger(timeoutMs) || timeoutMs < 1 || 
   throw new Error('Usage: bun startup-check.mjs <native-executable>; CLAWGOD_STARTUP_TIMEOUT_MS must be a positive integer <= 2147483647.');
 }
 const child = spawn(native, ['--version'], {
-  stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32',
+  stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true, detached: process.platform !== 'win32',
 });
-let output = '', finished = false;
+let output = '', finished = false, ready = false;
+child.on('message', message => { if (message === 'clawgod:runtime-ready') ready = true; });
 const capture = chunk => { output = (output + chunk.toString('utf8')).slice(-1024 * 1024); };
 child.stdout.on('data', capture);
 child.stderr.on('data', capture);
@@ -36,5 +37,6 @@ child.once('error', error => finish(1, error.message));
 child.once('close', code => {
   if (code !== 0) finish(code || 1, 'Native AOT startup failed.');
   else if (!/^\d+\.\d+\.\d+ \(ClawGod_Y\)\s*$/m.test(output)) finish(1, 'Native AOT version label is missing.');
+  else if (!ready) finish(1, 'Native AOT preload did not confirm runtime initialization.');
   else finish(0);
 });

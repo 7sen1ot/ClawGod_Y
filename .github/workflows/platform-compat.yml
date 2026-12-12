@@ -29,7 +29,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist/runtime
           tar -xzf dist/clawgod-runtime.tar.gz -C dist/runtime
-          bun dist/runtime/install-runtime.mjs
+          bun dist/runtime/install-runtime.mjs latest
           "$HOME/.local/bin/clawgod" --version
           bun "$HOME/.clawgod/install-runtime.mjs" --uninstall
   musl:
@@ -46,7 +46,7 @@ jobs:
           bun run build
           mkdir -p dist/runtime
           tar -xzf dist/clawgod-runtime.tar.gz -C dist/runtime
-          bun dist/runtime/install-runtime.mjs
+          bun dist/runtime/install-runtime.mjs latest
           "$HOME/.local/bin/clawgod" --version
           bun "$HOME/.clawgod/install-runtime.mjs" --uninstall
           SH

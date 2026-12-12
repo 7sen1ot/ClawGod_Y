@@ -331,8 +331,9 @@ function errorResponse(status, message) {
   return json({ type: 'error', error: { type: types[status] || 'api_error', message: message } }, status);
 }
 
-/** @param {ProxyConfig} config */
-function startProxy(config) {
+/** @param {ProxyConfig} config
+ * @param {(body: any) => any} [prepareMessages] */
+function startProxy(config, prepareMessages) {
   let upstreamURL = new URL(config.baseURL || 'https://api.x.ai/v1');
   if (!['http:', 'https:'].includes(upstreamURL.protocol) || upstreamURL.username || upstreamURL.password || upstreamURL.search || upstreamURL.hash)
     throw new Error('OpenAI baseURL must be an HTTP(S) API base without credentials, query, or fragment');
@@ -342,13 +343,19 @@ function startProxy(config) {
   let server = Bun.serve({
     port: 0, hostname: '127.0.0.1', idleTimeout: 255,
     fetch: async function (req) {
-      let path = new URL(req.url).pathname;
+      const path = new URL(req.url).pathname.replace(/\/+$/, '');
       if (req.method === 'GET' && path === '/health') return new Response('ok');
       let count = path === '/v1/messages/count_tokens' || path === '/messages/count_tokens';
       if (req.method !== 'POST' || (!count && path !== '/v1/messages' && path !== '/messages')) return errorResponse(404, 'Not found');
       let body, request;
       try {
         body = await req.json();
+        // Chat Completions has no inherited Messages thread prefix. Even if
+        // the SDK sent a continuation, translate a complete system message.
+        if (prepareMessages && body?.messages) {
+          const { thread, ...stateless } = body;
+          body = prepareMessages(stateless);
+        }
         request = translateRequest(body, config.effort);
         request.model = body.model || config.model || '';
       } catch (e) { return errorResponse(400, 'Translation error: ' + e.message); }

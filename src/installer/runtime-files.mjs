@@ -1,7 +1,7 @@
 export const payloads = [
   'install-runtime.mjs', 'runtime-files.mjs', 'import.mjs',
-  'extract-natives.mjs', 'aot-patches.mjs', 'aot-runtime.mjs', 'aot-hooks.mjs', 'openai-proxy.mjs', 'cli.mjs',
-  'startup-check.mjs', 'runtime-helpers.mjs', 'prompt-runtime.mjs', 'settings.mjs',
+  'extract-natives.mjs', 'aot-patches.mjs', 'aot-runtime.mjs', 'native-options.mjs', 'aot-hooks.mjs', 'openai-proxy.mjs', 'cli.mjs',
+  'startup-check.mjs', 'runtime-helpers.mjs', 'prompt-runtime.mjs', 'prompt-policy.mjs', 'settings.mjs',
   'patch.mjs', 'npm-fetch.mjs', 'system-prompt.md',
   'runtime-version.json', 'uninstall.sh', 'uninstall.ps1',
 ];

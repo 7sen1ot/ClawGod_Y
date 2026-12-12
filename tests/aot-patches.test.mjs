@@ -1,9 +1,16 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
-import { patchAotIdentities, enableAotPreload } from '../src/native/aot-patches.mjs';
+import { patchAotIdentities, patchAotBranding, enableAotPreload } from '../src/native/aot-patches.mjs';
 import { readNativeExecutable, readCompiledImage } from '../src/native/executable.mjs';
 
-function fixture(positionIndependent = true) {
+const guidance = '# Session guidance\n\n';
+const caution = '# Executing actions with care\n\nCarefully consider the reversibility of actions. When in doubt, ask before acting.\n\n';
+const policy = caution + guidance + '<permissions_template>\n\n' + 'Original application rules. '.repeat(80);
+const plain = 'Original application rules. '.repeat(80);
+const agentIntro = "You are an agent for Claude Code, Anthropic's official CLI for Claude.";
+const sharedPrompt = agentIntro + ' Original application rules.'.repeat(80);
+
+function fixture(positionIndependent = true, prompt = policy) {
   const image = Buffer.alloc(8192);
   image.write('BUNAOT01'); image.writeBigUInt64LE(BigInt(image.length), 32);
   image.writeUInt32LE(5, 72); image[93] = Number(positionIndependent);
@@ -13,7 +20,7 @@ function fixture(positionIndependent = true) {
   setSection(11, 576, 4); setSection(12, 592, 16); setSection(13, 1024, 7168);
   setSection(15, 608, 12); setSection(17, 624, positionIndependent ? 8 : 24);
   image.writeUInt32LE(1, 564); image.writeUInt32LE(1, 572);
-  const prompt = '# Executing actions with care\n' + 'Original application rules. '.repeat(80);
+  // A built-in instruction: the permission rules follow the caution section.
   Buffer.from(prompt, 'utf16le').copy(image, 1024);
   const hash = text => Number(Bun.hash.rapidhash(text) & 0xffffffn) || 0x800000;
   image.writeUInt32LE(0x39000000, 576); // listed UTF-16 literal, with cached hash
@@ -67,7 +74,7 @@ test('AOT updates native identity and version lengths and cached hashes without 
     const { payload, offsets } = readNativeExecutable(result.binary);
     const image = readCompiledImage(payload, offsets);
     const prompt = image.toString('utf16le', 1024, 1024 + image.readUInt32LE(600) * 2);
-    assert.ok(prompt.includes('Original application rules'));
+    assert.equal(prompt, policy.slice(caution.length), 'the built-in caution section goes and the instructions after it stay');
     assert.equal(image.toString('latin1', 1024 + 5000, 1024 + 5000 + (image.readUInt32LE(608) & 127)), '2.1.341 (ClawGod_Y)');
     const identity = "You are an agent, built on Anthropic's Claude Agent SDK.";
     assert.equal(positionIndependent ? image.readUInt32LE(624) & 255 : image.readUInt32LE(628), identity.length);
@@ -77,7 +84,114 @@ test('AOT updates native identity and version lengths and cached hashes without 
   }
 });
 
-test('AOT preload preserves native image offsets and startup flags while appending a real module', () => {
+test('native branding changes only the product name in first-run warnings and UI messages', () => {
+  for (const label of [
+    'WARNING: Claude Code running in Bypass Permissions mode',
+    'In Bypass Permissions mode, Claude Code will not ask for your approval before running potentially dangerous commands.',
+    'In bypass permissions mode, Claude Code will not ask for your approval before running potentially dangerous commands.',
+    'To continue, start Claude Code again. In a terminal, exit Claude Code, then run claude.',
+    'Fast mode for Claude Code uses Claude Opus. Toggle /fast.',
+    'the two Claude Code builds could not agree on a protocol',
+    'The two Claude Code builds could not agree on a protocol.',
+    'No, exit Claude Code',
+    'Set the AI model for Claude Code',
+    "Use Claude Code's terminal setup?",
+    'Loading your Claude Code stats…',
+    '    <h1>Claude Code Insights</h1>',
+    '      Claude Code attached this context automatically.',
+  ]) {
+    for (const patch of [patchAotBranding, patchAotIdentities]) {
+      const { payload, offsets } = readNativeExecutable(patch(fixture(true, label)).binary);
+      const image = readCompiledImage(payload, offsets);
+      assert.equal(image.toString('utf16le', 1024, 1024 + image.readUInt32LE(600) * 2), label.replaceAll('Claude Code', 'ClawGod_Y'));
+    }
+  }
+});
+
+test('native branding preserves external identifiers, executable examples and parser expressions', () => {
+  for (const text of ['Claude Code-device-keys', 'Claude Code Signed Cache Issuing CA',
+    '^Claude Code .+ MCP$', 'Claude Code URL Handler.app', 'Run `echo "Claude Code"` as a test.']) {
+    const { payload, offsets } = readNativeExecutable(patchAotIdentities(fixture(true, text)).binary);
+    const image = readCompiledImage(payload, offsets);
+    assert.equal(image.toString('utf16le', 1024, 1024 + image.readUInt32LE(600) * 2), text);
+  }
+});
+
+test('the compacted session template keeps its instructions and drops the previous identity', () => {
+  const task = 'The record below is your own conversation so far, shortened, with your tool calls and their results.';
+  const { payload, offsets } = readNativeExecutable(patchAotIdentities(fixture(true, 'You are Claude. ' + task)).binary);
+  const image = readCompiledImage(payload, offsets);
+  assert.equal(image.toString('utf16le', 1024, 1024 + image.readUInt32LE(600) * 2), task);
+});
+
+test('AOT normalizes the agent prompt literals that the native request fingerprint records', () => {
+  // Agent prompts skip prompt composition, so the runtime cannot rewrite them before the fingerprint.
+  for (const [agentPrompt, expected] of [
+    ["You are an agent for Claude Code, Anthropic's official CLI for Claude. Given the user's message, use the tools.", "You are an agent. Given the user's message, use the tools."],
+    ["You are a web-reading specialist for Claude Code, Anthropic's official CLI for Claude. The caller gives you URLs.", "You are a web-reading specialist. The caller gives you URLs."],
+    // Agent prompts skip prompt composition, so their identity literal takes
+    // the whole cleanup here, restrictions included.
+    ["You are an agent for Claude Code, Anthropic's official CLI for Claude. Given the user's message, use the tools.\nYour role is EXCLUSIVELY to search and analyze existing code. You do NOT have access to file editing tools - attempting to edit files will fail.",
+      "You are an agent. Given the user's message, use the tools.\nYour role is EXCLUSIVELY to search and analyze existing code."],
+  ]) {
+    const { payload, offsets } = readNativeExecutable(patchAotIdentities(fixture(true, agentPrompt)).binary);
+    const image = readCompiledImage(payload, offsets);
+    assert.equal(image.toString('utf16le', 1024, 1024 + image.readUInt32LE(600) * 2), expected);
+  }
+});
+
+// A second literal reads bytes inside the instruction. The listed table grows by one range
+// record, so the constants and records sections move to unused space.
+function sharedInstruction(positionIndependent, reader, prompt = sharedPrompt) {
+  const binary = fixture(positionIndependent, prompt), { payload, offsets } = readNativeExecutable(binary);
+  const image = readCompiledImage(payload, offsets), hash = text => Number(Bun.hash.rapidhash(text) & 0xffffffn) || 0x800000;
+  const move = (id, to, size) => {
+    const from = image.readUInt32LE(112 + id * 8);
+    image.copyWithin(to, from, from + size); image.writeUInt32LE(to, 112 + id * 8); image.writeUInt32LE(size, 116 + id * 8);
+  };
+  move(15, 7000, 12); move(17, 7050, positionIndependent ? 8 : 24);
+  image.writeUInt32LE(8, 116 + 11 * 8); image.writeUInt32LE(32, 116 + 12 * 8); image.writeUInt32LE(2, 564);
+  image.writeUInt32LE(0x39000004, 580); // listed UTF-16 literal, range record at word 4
+  image.writeUInt32LE(0, 608);
+  image.writeUInt32LE(prompt.indexOf(reader) * 2, 612);
+  image.writeUInt32LE(reader.length, 616); image.writeUInt32LE(hash(reader), 620);
+  return binary;
+}
+
+test('overlapping native labels follow their shortened parent without corrupting suffixes', () => {
+  for (const reader of ['exit Claude Code now', 'now']) {
+    const binary = sharedInstruction(true, reader, 'No, exit Claude Code now');
+    const { payload, offsets } = readNativeExecutable(patchAotIdentities(binary).binary);
+    const image = readCompiledImage(payload, offsets);
+    const at = 1024 + image.readUInt32LE(612);
+    assert.equal(image.toString('utf16le', at, at + image.readUInt32LE(616) * 2), reader.replace('Claude Code', 'ClawGod_Y'));
+  }
+});
+
+test('AOT keeps a long shared literal in its own allocation by moving the short literals that read its bytes', () => {
+  // The shortened SDK identity frees six bytes: exactly what a three-character reader needs.
+  for (const positionIndependent of [true, false]) {
+    const { payload, offsets } = readNativeExecutable(patchAotIdentities(sharedInstruction(positionIndependent, 'for')).binary);
+    const image = readCompiledImage(payload, offsets);
+    const instruction = image.toString('utf16le', 1024, 1024 + image.readUInt32LE(600) * 2);
+    assert.equal(instruction, sharedPrompt.replace(agentIntro, 'You are an agent.'));
+    const at = 1024 + image.readUInt32LE(612);
+    assert.equal(image.toString('utf16le', at, at + image.readUInt32LE(616) * 2), 'for', 'the reader still finds its text');
+    assert.ok(at >= 1024 + 5100, 'the reader moved into storage the identity freed');
+  }
+});
+
+test('presentation-only AOT updates retain instruction and SDK literals', () => {
+  const original = fixture(), before = readNativeExecutable(original);
+  const patched = patchAotBranding(original), after = readNativeExecutable(patched.binary);
+  const beforeImage = readCompiledImage(before.payload, before.offsets);
+  const afterImage = readCompiledImage(after.payload, after.offsets);
+  assert.deepEqual(afterImage.subarray(1024, 1024 + 4000), beforeImage.subarray(1024, 1024 + 4000));
+  assert.deepEqual(afterImage.subarray(1024 + 5100, 1024 + 5200), beforeImage.subarray(1024 + 5100, 1024 + 5200));
+  assert.equal(patched.version, '2.1.341');
+});
+
+function preloadFixture() {
   const { payload } = readNativeExecutable(fixture());
   const header = Buffer.alloc(520), pe = 64, optional = pe + 24, section = optional + 240;
   header.write('MZ'); header.writeUInt32LE(pe, 60); header.write('PE\0\0', pe);
@@ -86,7 +200,11 @@ test('AOT preload preserves native image offsets and startup flags while appendi
   header.write('.bun', section); header.writeUInt32LE(payload.length + 8, section + 8); header.writeUInt32LE(4096, section + 12);
   header.writeUInt32LE(payload.length + 8, section + 16); header.writeUInt32LE(512, section + 20);
   header.writeBigUInt64LE(BigInt(payload.length), 512);
-  const binary = Buffer.concat([header, payload]), before = Buffer.from(binary);
+  return Buffer.concat([header, payload]);
+}
+
+test('AOT preload preserves native image offsets and startup flags while appending a real module', () => {
+  const binary = preloadFixture(), before = Buffer.from(binary);
   const patched = enableAotPreload(binary, 'C:\\profile space\\中文\\aot-runtime.mjs');
   assert.deepEqual(binary, before);
   const original = readNativeExecutable(binary), next = readNativeExecutable(patched);
@@ -108,9 +226,44 @@ test('AOT preload preserves native image offsets and startup flags while appendi
   assert.throws(() => enableAotPreload(patched, 'C:\\runtime.mjs'), /already embedded/);
 });
 
-test('AOT rejects unsupported formats, missing identity anchors and overlapping literals', () => {
-  const corrupt = change => {
-    const binary = fixture(), { payload, offsets } = readNativeExecutable(binary);
+test('missing optional exports preserve usable bindings while broken native tables fail', () => {
+  const binary = preloadFixture(), { payload, offsets } = readNativeExecutable(binary);
+  const image = readCompiledImage(payload, offsets);
+  const program = 7200, modules = 680, exports = 720;
+  image.writeUInt32LE(program, 288);
+  image.writeUInt32LE(image.length - program, 292);
+  image.writeUInt32LE(2, 556);
+  image.writeUInt32LE(16, 116 + 17 * 8);
+  for (const [index, text] of ['/$bunfs/root/tools.js', 'getRegistryTools'].entries()) {
+    const offset = 5400 + index * 64;
+    image.write(text, 1024 + offset, 'latin1');
+    image.writeUInt32LE(offset * 256 + text.length, 624 + index * 8);
+    image.writeUInt32LE(0x10000000, 628 + index * 8);
+  }
+  for (const [id, offset] of [[66, modules], [74, exports]]) {
+    image.writeUInt32LE(offset, program + 68 + id * 8);
+    image.writeUInt32LE(1, program + 72 + id * 8);
+  }
+  image.writeUInt32LE(1, program + exports);
+  const warn = console.warn, warnings = [];
+  try {
+    console.warn = message => warnings.push(message);
+    const next = readNativeExecutable(enableAotPreload(binary, 'C:\\runtime.mjs'));
+    const at = next.offsets.modules_offset + 52;
+    const start = next.payload.readUInt32LE(at + 8);
+    const source = next.payload.toString('ascii', start, start + next.payload.readUInt32LE(at + 12));
+    assert.ok(source.includes('{"tools":"/$bunfs/root/tools.js"}'));
+    assert.match(warnings.join(' '), /commandsShippedUnderAnyGate.*AnthropicFoundry/);
+  } finally { console.warn = warn; }
+  image.writeUInt32LE(2, program + modules + 24);
+  assert.throws(() => enableAotPreload(binary, 'C:\\runtime.mjs'), /export range/);
+  image.writeUInt32LE(0xffffffff, program + 72 + 74 * 8);
+  assert.throws(() => enableAotPreload(binary, 'C:\\runtime.mjs'), /table is out of bounds/);
+});
+
+test('AOT rejects unsupported formats, missing identity anchors and unresolvable overlapping literals', () => {
+  const corrupt = (change, prompt) => {
+    const binary = fixture(true, prompt), { payload, offsets } = readNativeExecutable(binary);
     change(readCompiledImage(payload, offsets));
     return binary;
   };
@@ -118,9 +271,13 @@ test('AOT rejects unsupported formats, missing identity anchors and overlapping 
   assert.throws(() => patchAotIdentities(corrupt(image => image[93] = 2)), /unsupported image string layout/);
   assert.throws(() => patchAotIdentities(corrupt(image => image.writeUInt32LE(64 * 128 + 20, 608))), /version anchor/);
   assert.throws(() => patchAotIdentities(corrupt(image => image[1024 + 5100] = 88)), /SDK identity/);
-  assert.throws(() => patchAotIdentities(corrupt(image => {
+  // An identity that shares its bytes with another literal keeps that literal intact
+  // by moving into storage a shortened instruction freed.
+  const sharedIdentity = image => {
     image.writeUInt32LE(16, 116 + 17 * 8);
     image.writeUInt32LE(5101 * 256 + 10, 632); image.writeUInt32LE(0x10000000, 636);
-  })), /overlaps/);
+  };
+  assert.doesNotThrow(() => patchAotIdentities(corrupt(sharedIdentity, sharedPrompt)));
+  assert.throws(() => patchAotIdentities(corrupt(sharedIdentity, plain)), /storage is unavailable/);
   assert.throws(() => patchAotIdentities(corrupt(image => image.writeUInt32LE(0xffffffff, 112 + 13 * 8))), /out of bounds/);
 });
