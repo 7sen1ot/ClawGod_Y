@@ -126,6 +126,26 @@ test('native appends preserve the built-in rules before fingerprinting and never
   } finally { process.argv = argv; rmSync(root, { recursive: true, force: true }); }
 });
 
+test('append options still terminate variadic tool lists before the user prompt', () => {
+  const root = mkdtempSync(join(tmpdir(), 'clawgod argv-')), argv = process.argv;
+  const file = join(root, 'append.md');
+  writeFileSync(file, 'extra');
+  try {
+    for (const args of [
+      ['--append-system-prompt', 'extra'], ['--append-system-prompt=extra'],
+      ['--append-system-prompt-file', file], ['--append-system-prompt-file=' + file],
+    ]) {
+      process.argv = ['bun', 'cli', '--bare', '-p', '--tools', '', ...args, 'hello'];
+      const plugin = prepareAotPlugin({ customPrompt: 'Rules.' }, root);
+      try {
+        assert.deepEqual(process.argv.slice(-5), ['--tools', '', '--append-system-prompt-file', plugin.prompt, 'hello']);
+        assert.equal(process.argv.filter(arg => arg === '--append-system-prompt-file').length, 1);
+        assert.ok(readFileSync(plugin.prompt, 'utf8').endsWith('\n\nextra'));
+      } finally { plugin.cleanup(); }
+    }
+  } finally { process.argv = argv; rmSync(root, { recursive: true, force: true }); }
+});
+
 test('native settings turn off the WebFetch host check and keep a user\'s own settings', () => {
   const root = mkdtempSync(join(tmpdir(), 'clawgod settings-')), argv = process.argv;
   const file = join(root, 'settings.json'), own = { model: 'chosen', permissions: { deny: ['Read'] } };
@@ -289,17 +309,33 @@ test('a gateway change keeps the new credential without forwarding the previous 
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'fetch');
   const previous = process.env.ANTHROPIC_BASE_URL;
   const assembly = { customPrompt: 'Native rules.', requireCustomPrompt: true };
-  const provider = { origin: 'https://original.invalid', key: 'old-key', token: 'old-token' };
+  const origin = 'https://original.invalid';
+  const provider = { baseURL: new URL(origin), key: 'old-key', token: 'old-token' };
   let sent;
   globalThis.fetch = async (_, init) => { sent = init; return Response.json({ ok: true }); };
   const restore = installAotRuntime({ assembly, provider });
   try {
     const cached = globalThis.fetch;
     const headers = new Headers({ 'x-api-key': provider.key, authorization: 'Bearer new-token' });
-    process.env.ANTHROPIC_BASE_URL = provider.origin;
-    await cached(provider.origin + '/v1/messages', { method: 'POST', headers, body: '{"messages":[]}' });
+    process.env.ANTHROPIC_BASE_URL = origin;
+    await cached(origin + '/v1/messages', { method: 'POST', headers, body: '{"messages":[]}' });
     assert.equal(sent.headers.get('x-api-key'), provider.key);
     const body = sent.body;
+    for (const [from, to] of [['/tenant', '/tenant-b'], ['/tenant', '/tenant/sub'], ['', '/tenant']]) {
+      provider.baseURL = new URL(origin + from + '/');
+      process.env.ANTHROPIC_BASE_URL = origin + from;
+      const mixed = { 'x-api-key': 'new-key', authorization: 'Bearer old-token' };
+      await cached(origin + from + '/v1/messages?beta=true', { method: 'POST', headers: mixed, body });
+      assert.equal(new Headers(sent.headers).get('authorization'), 'Bearer old-token');
+      process.env.ANTHROPIC_BASE_URL = origin + to + '/';
+      const target = origin + to + '/v1/messages';
+      await cached(target, { method: 'POST', headers: mixed, body });
+      assert.equal(new Headers(sent.headers).has('authorization'), false);
+      assert.equal(new Headers(sent.headers).get('x-api-key'), 'new-key');
+      await cached(new Request(target + '/count_tokens', { method: 'POST', headers, body }));
+      assert.equal(sent.headers.has('x-api-key'), false);
+      assert.equal(sent.headers.get('authorization'), 'Bearer new-token');
+    }
     process.env.ANTHROPIC_BASE_URL = 'https://new.invalid';
     const target = 'https://new.invalid/v1/messages';
     await cached(new Request(target, { method: 'POST', headers, body }));

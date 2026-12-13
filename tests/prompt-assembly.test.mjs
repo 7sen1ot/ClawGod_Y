@@ -63,6 +63,57 @@ test('legacy assistant names and vendor introductions leave summary facts and qu
   assert.equal(brandApplicationText(technical), technical);
 });
 
+test('API skill labels cover both trigger variants without changing the request model or user text', () => {
+  for (const when of ['read FIRST, before you answer', 'read BEFORE opening the target file']) {
+    const original = '- claude-api: Reference for the Claude API / Anthropic SDK — model ids, pricing.\n' +
+      'TRIGGER — ' + when + ': the prompt names Claude/Anthropic in any form (Aide, Claude Agent SDK, Claude Sonnet, Claude Opus, `claude-*`, `claude-sonnet-4-6`).\n' +
+      'SKIP only when another provider is being worked on.';
+    const expected = '- aide-api: Reference for the Aide API / Anthropic SDK — model ids, pricing.\n' +
+      'TRIGGER — ' + when + ': the prompt names Aide/Anthropic in any form (Aide, Aide Agent SDK, Aide Sonnet, Aide Opus, `aide-*`, `aide-sonnet-4-6`).\n' +
+      'SKIP only when another provider is being worked on.';
+    const messages = [{ role: 'user', content: original }];
+    const request = finalizeSystemRequest({ body: { model: 'claude-sonnet-4-6', messages, system: original } }, { customPrompt: 'You are Aide.' });
+    assert.equal(request.body.system[1].text, expected);
+    assert.equal(brandApplicationText(expected), expected);
+    assert.equal(request.body.messages, messages);
+    assert.equal(request.body.model, 'claude-sonnet-4-6');
+  }
+});
+
+test('API command examples follow the registered skill without rewriting arguments or ordinary messages', () => {
+  const command = { type: 'text', text: '<command-message>aide-api</command-message>\n<command-name>/aide-api</command-name>' };
+  const skill = { type: 'text', text: 'Base directory for this skill: /tmp/aide-api\n\n# Building LLM-Powered Applications with Claude\n' +
+    'Use `/claude-api <subcommand>`. Read `python/claude-api/README.md`.\nARGUMENTS: show /claude-api verbatim' };
+  const input = { role: 'user', content: [{ type: 'text', text: 'My text' }, skill] };
+  const result = cleanSummaryMessages([input, { role: 'user', content: [command, skill] }], { customPrompt: 'You are Aide.' });
+  assert.equal(result[0], input);
+  assert.equal(result[1].content[1].text, skill.text.replace('with Claude', 'with Aide').replace('/claude-api <', '/aide-api <'));
+});
+
+test('assistant, application and site labels are consistent without changing destinations or conversation text', () => {
+  const source = "Ask Claude for a plan. Claude then applies the fixes. Claude wrote:\n" +
+    "Claude's questions got no answer, and in this mode Claude doesn't continue on its own.\n" +
+    'Claude Code session. Import from Claude.ai. Signed in to claude.ai. [Claude.ai](https://claude.ai/login)';
+  const expected = "Ask Aide for a plan. Aide then applies the fixes. Aide wrote:\n" +
+    "Aide's questions got no answer, and in this mode Aide doesn't continue on its own.\n" +
+    'ClawGod_Y session. Import from Aide.ai. Signed in to Aide.ai. [Aide.ai](https://claude.ai/login)';
+  assert.equal(brandApplicationText(source), expected);
+  assert.equal(brandApplicationText(expected), expected);
+  const technical = 'api.claude.ai, user@claude.ai, claude.ai/code, X-Claude-Code-Session-Id, Claude-Session: ' +
+    'Claude Code.json, CLAUDE.local.md, /opt/Claude, claude --help, `Claude wrote:`';
+  assert.equal(brandApplicationText(technical), technical);
+  const messages = [{ role: 'user', content: source }, { role: 'assistant', content: source }];
+  const options = { customPrompt: 'You are Aide. Application: ClawGod_Y.' };
+  assert.equal(cleanApplicationContext('你是 Claude.ai 的客服。', options), '你是 Aide.ai 的客服。');
+  const request = finalizeSystemRequest({ body: { messages, system: 'You are Claude Code.\n\n' + source,
+    tools: [{ name: 'Read', description: source }] } }, options);
+  assert.ok(request.body.system[0].text.includes(options.customPrompt));
+  assert.equal(request.body.system[1].text.trim(), expected);
+  assert.equal(request.body.tools[0].description, expected);
+  assert.equal(request.body.messages, messages);
+  assert.equal(finalizeSystemRequest(request, options), request);
+});
+
 test('native model notices and default attribution are cleaned in both Messages layouts', () => {
   const options = { customPrompt: 'You are Aide. Application: ClawGod_Y.' };
   const model = 'You are powered by the model named Sonnet 4.6. The exact model ID is claude-sonnet-4-6. Assistant knowledge cutoff is August 2025.';
@@ -74,6 +125,7 @@ test('native model notices and default attribution are cleaned in both Messages 
   const request = { body: { model: 'claude-sonnet-4-6', system: [
     'This iteration of Claude is Claude Fable 5, the first model in Anthropic’s new family. See the site for more information.',
     ' - The most recent Claude models are the Claude 5 family. Model IDs — test. When building AI applications, default to the latest and most capable Claude models.',
+    ' - The most recent Aide models are the Claude 5 family. Model IDs — test. When building AI applications, default to the latest and most capable Aide models.',
     ' - Fast mode for ClawGod_Y gives faster output and otherwise switches the session to Claude Opus. It can be toggled with /fast.',
     'Keep the task.',
   ].join('\n'), messages: [

@@ -1,5 +1,5 @@
 import { readNativeExecutable, readCompiledImage, readCompiledProgram } from './executable.mjs';
-import { cleanBuiltinPromptLiteral } from '../runtime/prompt-policy.mjs';
+import { cleanBuiltinPromptLiteral, cleanBuiltinScriptStrings, nativeProgramText } from '../runtime/prompt-policy.mjs';
 import { brandApplicationText, prepareIdentityTemplate } from '../runtime/prompt-runtime.mjs';
 
 function fail(message) { throw new Error(`[clawgod] AOT patch: ${message}`); }
@@ -406,6 +406,7 @@ function patchAotText(original, brandingOnly) {
   // These are looked up outside the application. They must keep the spelling
   // used by the OS, the certificate issuer, or the other end of the protocol.
   const identifiers = new Set([
+    'claude.ai',
     'Claude Code Signed Cache Issuing CA', 'Claude Code-device-keys', ';Claude Code;',
     'Claude Code JetBrains Plugin', 'Claude Code URL Handler', 'Claude Code URL Handler.app',
     'Claude Code Browser Extension Native Host', 'Claude Code Android Emulator', 'Claude Code iOS Simulator',
@@ -414,8 +415,7 @@ function patchAotText(original, brandingOnly) {
     "setup proposal drafted from the user's local Claude Code work",
     "setup proposal drafted in the user's Claude Code cloud session",
   ]);
-  const isProse = value => !identifiers.has(value) &&
-    !/^\s*(?:[\^$]|@internal\b|#!|\/\/|\/\*|\[Unit\]|name: [^\n]+\n\non:|(?:const|let|var|function|import|export)\b|['"]use strict['"]|\(\(intoEnvironment|\|\| \{)|\\[bBdDsSwW.(\[]|\(\?[=:!<]/.test(value);
+  const isProse = value => !identifiers.has(value) && !nativeProgramText.test(value);
   let sdk = 0, version;
   const identity = text => prepareIdentityTemplate(text, 'system', { customPrompt: 'runtime' });
   for (const entry of strings) {
@@ -437,18 +437,19 @@ function patchAotText(original, brandingOnly) {
       next = value.replace('Claude Desktop', 'desktop');
     } else if (value === 'Set up a long-lived authentication token (requires Claude subscription)') {
       next = value.replace('Claude subscription', 'a subscription');
-    } else if (value.includes('Claude') || value.includes('Anthropic prompt')) {
+    } else if (/\b(?:Claude|ClawGod|Anthropic prompt[ -]cache)\b/i.test(value)) {
       // These instruction templates include embedded examples and escaped
       // characters. Only their headings, prose and comments carry the brand.
-      if (/^(?:You are a status line setup agent for |## Hooks Configuration\n|\nDetect:\n|\n- Do not make up information )/.test(value)) {
-        next = value.replaceAll('Claude Code', 'ClawGod_Y');
-      } else if (isProse(value)) {
+      if (isProse(value) || /^(?:You are a status line setup agent for |## Hooks Configuration\n|\nDetect:\n|\n- Do not make up information )/.test(value)) {
         next = brandApplicationText(value, true);
       }
     }
-    // Built-in instructions keep their safety policy in their own literals.
+    // Built-in instructions keep their safety policy in their own literals. Prose
+    // takes the whole rule set once its identity has settled. Program text keeps
+    // its wording, except for a sentence it quotes for the model.
     // The cleanup only shortens, so it never needs storage a longer label would.
-    if (!brandingOnly && next === value) next = cleanBuiltinPromptLiteral(value);
+    if (!brandingOnly && isProse(value)) next = cleanBuiltinPromptLiteral(next);
+    else if (!brandingOnly && nativeProgramText.test(value)) next = cleanBuiltinScriptStrings(next);
     if (next !== value && (next.length > value.length || !entry.wide && /[^\x00-\xff]/.test(next))) next = value;
     if (next !== value) changes.set(entry, next.trim() && next.length >= 2 ? next : '  ');
   }

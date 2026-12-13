@@ -4,6 +4,17 @@ import { createToolResultRecovery, installNativeOptions, isMessagesEndpoint, pre
 import { isStartupSecurityWarning, sessionEntries } from './settings.mjs';
 import { cleanSummaryContent, rewritePromptAssembly, validateExtraBody } from './prompt-runtime.mjs';
 
+const gatewayPrefix = url => url.origin + url.pathname.replace(/\/+$/, '') + '/';
+function outsideGateway(url, base) {
+  const target = gatewayPrefix(url), original = gatewayPrefix(base);
+  if (!target.startsWith(original)) return true;
+  // A new tenant can also be nested under the original gateway, including '/'.
+  const active = process.env.ANTHROPIC_BASE_URL;
+  if (!active || !URL.canParse(active)) return false;
+  const current = gatewayPrefix(new URL(active));
+  return current !== original && current.startsWith(original) && target.startsWith(current);
+}
+
 export function installAotRuntime({ assembly, configDir, stateDir, toolResults, provider } = {}) {
   if (process.env.CLAUDE_CODE_EXTRA_BODY) validateExtraBody(JSON.parse(process.env.CLAUDE_CODE_EXTRA_BODY));
   // ESM namespaces are not the objects the AOT program's builtin registry reads.
@@ -171,12 +182,12 @@ export function installAotRuntime({ assembly, configDir, stateDir, toolResults, 
       const request = input instanceof Request ? input : undefined;
       const post = (init?.method ?? request?.method ?? 'GET').toUpperCase() === 'POST';
       const source = request?.url ?? input;
-      if (!post && (!provider?.origin || !(init?.headers || request?.headers))) return pass();
+      if (!post && (!provider?.baseURL || !(init?.headers || request?.headers))) return pass();
       if (!(source instanceof URL) && !URL.canParse(source)) return pass();
       const url = source instanceof URL ? source : new URL(source);
       // Native settings may replace the gateway after preload and supply a
-      // different auth scheme. Do not forward the previous origin's credential.
-      if (provider?.origin && url.origin !== provider.origin && (init?.headers || request?.headers)) {
+      // different auth scheme. Do not forward the previous gateway's credential.
+      if (provider?.baseURL && (init?.headers || request?.headers) && outsideGateway(url, provider.baseURL)) {
         const headers = new Headers(init?.headers ?? request.headers);
         const key = provider.key && headers.get('x-api-key') === provider.key;
         const token = provider.token && headers.get('authorization') === 'Bearer ' + provider.token;
@@ -244,7 +255,10 @@ export function prepareAotPlugin(assembly, stateDir) {
       const value = option[2] ?? process.argv[at + 1];
       if (value === undefined) throw new Error('[clawgod] Missing value for ' + option[0]);
       append = option[1] ? fs.readFileSync(value, 'utf8') : value;
-      process.argv.splice(at--, option[2] === undefined ? 2 : 1);
+      // Keep the option in place so a preceding variadic flag (e.g. --tools)
+      // cannot consume the positional prompt that follows it.
+      process.argv.splice(at, option[2] === undefined ? 2 : 1, '--append-system-prompt-file', prompt);
+      at++;
       continue;
     }
     if (/^--(?:system-prompt(?:-file|-snapshot)?)=/.test(process.argv[at])) process.argv.splice(at--, 1);
@@ -274,7 +288,7 @@ export function prepareAotPlugin(assembly, stateDir) {
   // explicit append. Keep user text out of the generated plugin module.
   fs.writeFileSync(prompt, append ? rules + '\n\n<!-- clawgod:user-append ' + append.length + ' -->\n\n' + append : rules, { mode: 0o600 });
   process.argv.splice(2, 0, ...(bare ? [] : ['--plugin-dir', root]),
-    '--append-system-prompt-file', prompt, '--system-prompt-snapshot', 'off',
+    ...(append === undefined ? ['--append-system-prompt-file', prompt] : []), '--system-prompt-snapshot', 'off',
     ...(settings === undefined ? ['--settings', preflight] : []));
   process.env.CLAUDE_CODE_SUBAGENT_PROMPT_SNAPSHOT = '0';
   return { cleanup, prompt, module: pathToFileURL(path.join(hooks, 'aot-hooks.mjs')).href };
@@ -293,7 +307,7 @@ async function startNativeRuntime() {
   Object.freeze(Object.assign(assembly, globalThis.__clawgodAssembly));
   // Keep credentials in the transport closure, out of the plugin's assembly file.
   if (assembly.customPrompt && (process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN)) {
-    provider.origin = new URL(process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com').origin;
+    provider.baseURL = new URL(process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com');
     provider.key = process.env.ANTHROPIC_API_KEY;
     provider.token = process.env.ANTHROPIC_AUTH_TOKEN;
   }

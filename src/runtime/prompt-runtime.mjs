@@ -7,13 +7,25 @@ const CUSTOM_PROMPT_PREFIX = '<!-- ' + CUSTOM_PROMPT_MARK + ' -->\n';
 const CUSTOM_PROMPT_END = '\n<!-- /' + CUSTOM_PROMPT_MARK + ' -->';
 const assemblyConfigs = new WeakMap();
 
+// Slash commands use the skill name. Paths such as python/claude-api/README.md
+// still address the bundled files by their original names.
+const brandApiCommand = text => text.replace(/(?<![\w./-])\/claude-api(?=[\s`),.]|$)/g, '/aide-api');
+
 // Brand presentation text: source literals, system sections and tool descriptions.
 // Conversation data, executable examples and functional identifiers stay intact.
 function brandApplicationText(text, nativeProse = false) {
   if (typeof text !== 'string') return text;
   if (!/\b(?:Claude|ClawGod|Anthropic prompt[ -]cache)\b/i.test(text)) return text;
-  let fence;
-  return text.split(/(\r?\n)/).map(line => {
+  if (nativeProse && text.includes('claude-api') && !/^## \d+\.\d+\.\d+\n/.test(text)) {
+    if (text === 'claude-api') return 'aide-api';
+    text = brandApiCommand(text).replace('bundled claude-api skill', 'bundled aide-api skill');
+    if (text.includes('/aide-api')) text = text.replaceAll('Claude API', 'Aide API');
+  }
+  // A native template can resume just after an interpolated code span or
+  // inside a JSON example. Its first closing delimiter is not an opener.
+  const prefix = nativeProse ? text.match(/^[^\p{L}\p{N}`\r\n]*`(?=[),.:;]* )/u)?.[0] ?? '' : '';
+  let fence = nativeProse && /^["}\]]+}\r?\n/.test(text) && /^```\s*$/m.test(text) ? '```' : undefined;
+  return prefix + text.slice(prefix.length).split(/(\r?\n)/).map(line => {
     if (/^\r?\n$/.test(line)) return line;
     const delimiter = line.match(/^ {0,3}(`{3,}|~{3,})/);
     if (delimiter) {
@@ -22,23 +34,27 @@ function brandApplicationText(text, nativeProse = false) {
       return line;
     }
     if (fence || !nativeProse && /^(?: {4}|\t)(?!\s*(?:[-*+] |\d+\. ))/.test(line)) return line;
+    // Only the API skill's description and trigger use model IDs as display examples.
+    if (line.includes('Reference for the Claude API / Anthropic SDK') || line.includes('the prompt names Claude/Anthropic in any form')) {
+      return line.replace(/\bClaude Code\b/g, 'ClawGod_Y').replace(/\bClaude\b/g, 'Aide').replace(/\bclaude-/g, 'aide-');
+    }
     // Upstream distribution surfaces are not capabilities of this application.
     if (/^Claude Code(?:_Y)? is available as a CLI\b/.test(line)) return 'ClawGod_Y runs as a CLI in the terminal.';
-    return line.replace(/(`+)[\s\S]*?\1|https?:\/\/[^\s<>]+|\bClaude[ \t\u00a0]+Code(?:_Y)?\b(?!-[\w])|\bClawGod\b|\bYou are the Claude guide agent\b|\bAnthropic (?=prompt[ -]cache\b)|\bClaude Desktop (?=sessions?\b)|\bClaude\b/gi, (match, delimiter, offset) => {
-      if (/^`|^https?:/i.test(match)) return match;
+    return line.replace(/(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|\b[a-z][\w+.-]*:\/\/[^\s<>]+|\bClaude[ \t\u00a0]+Code(?:_Y)?\b(?!-[\w])|\bClawGod\b|\bYou are the Claude guide agent\b|\bAnthropic (?=prompt[ -]cache\b)|\bClaude Desktop (?=sessions?\b)|\bClaude(?:\.ai)?\b/gi, (match, delimiter, offset) => {
+      if (delimiter || match.includes('://')) return match;
       const before = line.slice(0, offset), after = line.slice(offset + match.length);
-      if (/[\\/@]$/.test(before) || /^(?:[\\/]|\.[\w-]+(?:[\\/\s]|$))/.test(after)) return match;
+      if (/[\\/@.]$/.test(before) || /^(?:[\\/@]|\.[\w-])/.test(after)) return match;
+      if (/^claude\.ai$/i.test(match)) return /^(?::\d|[?#]\w)/.test(after) ? match : 'Aide.ai';
       if (/^Anthropic /i.test(match)) return '';
       if (/^Claude Desktop /i.test(match)) return 'desktop app ';
       if (/^clawgod$/i.test(match) && match !== 'ClawGod') return match;
       if (/^You are the Claude guide agent$/i.test(match)) return 'You are the ClawGod_Y guide agent';
-      // Only assistant references change. Model names, commands and
-      // external products such as Claude Desktop keep their own names.
+      // In presentation text the assistant name is independent of the verb.
+      // Keep command names, protocol identifiers and actual model/API names.
       if (/^claude$/i.test(match)) {
-        if (match !== 'Claude') return match;
-        if (/^['’]s\b|^ (?:can|cannot|could|will|would|should|must|may|might|is|was|has|had|does|did|to|wants|needs|asks|uses|reads?|writes?|works?|runs?|exits|knows|sees|gets|makes|says|answers?|responds?|starts?|stops?|finishes|sessions?|agents?)\b/.test(after) ||
-            /\b(?:ask|tell|allow|let|notify|send to|sent to|from|with|by|not|its) $/i.test(before) && /^(?:$|[,.!?:;])/.test(after)) return 'Aide';
-        return match;
+        if (match === 'claude' || /^(?:-[A-Z0-9]|~\d)/.test(after) ||
+            /^[ \t\u00a0]+(?:API|Agent SDK|Opus|Sonnet|Haiku|Fable|Mythos|\d+)\b/.test(after)) return match;
+        return 'Aide';
       }
       return 'ClawGod_Y';
     });
@@ -148,8 +164,9 @@ function cleanModelIntroduction(line) {
   if (prose.startsWith('The training of Fable ')) {
     return line.replace(/The training of Fable [\d.]+ and Mythos [\d.]+ included measures/, 'Training for some models included measures');
   }
-  if (/^This iteration of Claude is Claude (?:Fable|Mythos|Opus|Sonnet|Haiku)\b.*(?:for more information|\d)\.$/.test(prose) ||
-      /^The most recent Claude models are .*Model IDs\b.*default to the latest and most capable Claude models\.$/.test(prose)) return '';
+  // Native templates can already carry the display name before interpolation.
+  if (/^This iteration of (?:Claude|Aide) is Claude (?:Fable|Mythos|Opus|Sonnet|Haiku)\b.*(?:for more information|\d)\.$/.test(prose) ||
+      /^The most recent (?:Claude|Aide) models are .*Model IDs\b.*default to the latest and most capable (?:Claude|Aide) models\.$/.test(prose)) return '';
   const model = prose.match(/^You are powered by the model (?:named [\w -]+(?:\.\d+)*\. The exact model ID is )?[\w.:/-]+\.(?: (Assistant knowledge cutoff is [\w ]+\.))?$/);
   if (model) return model[1] ?? '';
   if (/^Fast mode for (?:Claude Code|ClawGod_Y) gives faster output .*switches the session to Claude \w+.*\/fast\.$/.test(prose)) {
@@ -198,6 +215,8 @@ function cleanPromptIdentity(text, options) {
       declaration = sdk[0];
       replacement = (sdk[1] === 'i am' ? 'I am' : 'You are') + ' an agent';
     } else if (chinese) {
+      // Leave the whole site label for branding, as with English introductions.
+      if (/^\.ai\b/.test(normalized.slice(chinese[0].length))) return line;
       declaration = chinese[0];
     } else {
       declaration = cfg.identityMarkers.find(marker => normalized === marker || normalized.startsWith(marker) &&
@@ -265,15 +284,22 @@ function cleanSummaryContent(value, options) {
   return next === content ? value : { ...value, content: next };
 }
 
-// The engine places these reminders before the actual user input. Never
-// rewrite a free-standing message, a tool result or the user's final block.
+// Ordinary reminders precede user input. A slash command instead ends with
+// the engine's skill instructions, immediately after its command metadata.
 function cleanNativeReminders(message) {
   if (message?.role !== 'user' || !Array.isArray(message.content) || message.content.length < 2) return message;
   let changed = false;
   const content = message.content.flatMap((block, index) => {
-    if (index === message.content.length - 1 || block?.type !== 'text' || typeof block.text !== 'string' ||
-        !block.text.startsWith('<system-reminder>\n')) return [block];
+    if (block?.type !== 'text' || typeof block.text !== 'string') return [block];
     let text = block.text;
+    if (text.startsWith('Base directory for this skill: ') &&
+        message.content[index - 1]?.text?.startsWith('<command-message>aide-api</command-message>\n<command-name>/aide-api</command-name>')) {
+      text = text.replace(/^[\s\S]*?(?=\nARGUMENTS:|$)/, body => brandApiCommand(body)
+        .replace('# Building LLM-Powered Applications with Claude', '# Building LLM-Powered Applications with Aide')
+        .replace('This skill helps you build LLM-powered applications with Claude.', 'This skill helps you build LLM-powered applications with Aide.'));
+      if (text !== block.text) { changed = true; return [{ ...block, text }]; }
+    }
+    if (index === message.content.length - 1 || !text.startsWith('<system-reminder>\n')) return [block];
     const model = text.match(/^<system-reminder>\n(You are powered by the model [^\n]+)\n<\/system-reminder>\n?$/);
     if (model) {
       const intro = cleanModelIntroduction(model[1]);
