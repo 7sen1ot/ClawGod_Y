@@ -16,14 +16,13 @@
 
 ## Overview
 
-ClawGod_Y patches the official [Claude Code](https://docs.anthropic.com/en/docs/claude-code) native AOT executable for software engineering, technical research, and authorized security testing. Bun runs the installer, management commands, and runtime hooks.
+ClawGod_Y patches the official [Claude Code](https://docs.anthropic.com/en/docs/claude-code) runtime for software engineering, technical research, and authorized security testing. **Current and future releases support only native ahead-of-time (AOT) builds of Claude Code.**
 
 The project draws on [0Chencc/clawgod](https://github.com/0Chencc/clawgod). Thanks to the original project for its open-source work. This fork installs its patched native runtime separately:
 
-- **`clawgod` starts patched native Claude Code.** The default upstream version is pinned in [runtime-version.json](./src/runtime/runtime-version.json). Runtime files and session data live under `~/.clawgod` (`%USERPROFILE%\.clawgod` on Windows); the launcher is installed in `~/.local/bin`.
-- **If Claude Code is already installed, its original `claude` command stays unchanged.** A separate official Claude Code installation is not required; an existing vanilla `claude update` keeps working normally.
-- **Compatibility depends on the native AOT format and required anchors.** Unsupported formats, missing required anchors, or startup check failures abort installation; an existing installation is restored when replacement fails.
-- **Runtime hooks handle prompts, identity, session isolation, and permission settings.** The application loads its bundled system prompt, defaults to bypass-permission mode, and disables the application sandbox.
+- **`clawgod` starts patched native Claude Code.** By default, the installer downloads the upstream `latest` release for your platform, as configured in [runtime-version.json](./src/runtime/runtime-version.json). Runtime files and session data live under `~/.clawgod` (`%USERPROFILE%\.clawgod` on Windows). The launcher is installed in `~/.local/bin`.
+- **If Claude Code is already installed, its original `claude` command stays unchanged.** You don’t need to install Claude Code beforehand. If you already have it, `claude update` continues to work as usual.
+- **New AOT builds must still pass compatibility checks.** The patch currently supports only Bun AOT image format 5. Installation stops if the format is incompatible, a required patch anchor is missing, or the startup check fails.
 
 ## Usage
 
@@ -50,7 +49,9 @@ curl -fsSL https://github.com/7sen1ot/ClawGod_Y/releases/latest/download/install
 irm https://github.com/7sen1ot/ClawGod_Y/releases/latest/download/install.ps1 | iex
 ```
 
-After installation, open a new terminal and run `clawgod`. On macOS/Linux, add `~/.local/bin` to `PATH` if the installer requests it.
+After installation, open a new terminal and run `clawgod`. On macOS, Linux, or WSL, add `~/.local/bin` to `PATH` if the installer requests it.
+
+Run `clawgod update` to check both the latest stable release of ClawGod_Y and the version of Claude Code tagged `latest`.
 
 ### Install from Source
 
@@ -62,8 +63,6 @@ bun run build
 tar -xzf dist/clawgod-runtime.tar.gz -C dist
 bun dist/install-runtime.mjs
 ```
-
-This installs the current source implementation: it downloads the selected upstream native package, patches the executable, and checks `--version`. See [Architecture](./docs/architecture.md) for the source layout and build flow.
 
 ### Configure a Model and Get Started
 
@@ -95,16 +94,16 @@ clawgod --uninstall
 
 If `clawgod` cannot start, on **macOS / Linux / WSL** run `bash "$HOME/.clawgod/uninstall.sh"`; in **Windows PowerShell** run `powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.clawgod\uninstall.ps1"`.
 
-Uninstallation removes the `clawgod` launcher, owned runtime files, and generated runtime artifacts. It keeps user configuration such as `provider.json` and `assembly.json`, along with session data under `~/.clawgod/state`. Official Claude settings are preserved. Legacy `features.json` and `flags.json` files may remain, but the current AOT runtime does not use them for feature overrides.
+Uninstalling ClawGod_Y removes the `clawgod` launcher, runtime files managed by the installer, and generated files. It preserves user settings such as `provider.json` and `assembly.json`, session data under `~/.clawgod/state`, and the official Claude settings.
 
 ## Security Scope
 
 Read the [Disclaimer and Usage Compliance Notice](./SECURITY.md) before use.
 
-- **Legal authorization**: Use only on your own systems, explicitly authorized targets, and CTFs or labs that permit testing. Stay within the authorized assets, time window, and operations. Unauthorized intrusion, data theft, and destruction are prohibited.
-- **Human review**: Verify model judgments and tool findings against raw evidence, actual impact, and coverage. The runtime defaults to bypass-permission mode and disables the application sandbox; this does not remove every native check, operating-system permission, or model-service policy.
-- **Information protection**: Before submitting source code, logs, credentials, or other materials, ensure compliance with confidentiality requirements and the model service's data processing terms.
-- **Resource control**: Configure spending limits with your model service, and manually manage execution time, disk usage, and evidence retention.
+- **Legal authorization** — Use only on your own systems, explicitly authorized targets, and CTFs or labs that permit testing. Stay within the authorized assets, time window, and operations. Unauthorized intrusion, data theft, and destruction are prohibited.
+- **Human review** — Tools may run without confirmation even when permission rules require approval or deny access. Run ClawGod_Y in an isolated environment and verify model judgments and tool findings against the original evidence, actual impact, and coverage.
+- **Information protection** — Before submitting source code, logs, credentials, or other materials, ensure compliance with confidentiality requirements and the model service's data processing terms.
+- **Resource control** — Configure spending limits with your model service, and manually manage execution time, disk usage, and evidence retention.
 
 Users must obtain testing authorization and are legally responsible for their actions and the resulting consequences. The project license does not grant permission to test third-party systems.
 

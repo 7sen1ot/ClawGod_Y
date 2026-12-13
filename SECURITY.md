@@ -32,6 +32,8 @@ This project must not be used for:
 
 ## 4 Liability and Risks
 
+**Tools may run without confirmation even when a permission rule requires approval or denies the action.** Run ClawGod_Y in an isolated environment. Limit the files, credentials, and network resources available to the process to those needed for the authorized task. Check model conclusions and tool results against the original evidence, the actual impact, and what the tests covered.
+
 This project is provided as is. To the extent permitted by applicable law, its authors, maintainers, and contributors make no warranties as to its accuracy, completeness, security, continued availability, or fitness for a particular purpose. Limitations of liability are governed by the [LICENSE](LICENSE) and applicable law.
 
 Automated execution, model outputs, and tool results may contain errors, omissions, or unexpected behavior. They cannot replace users' independent judgment and do not constitute legal advice or certification of security compliance. Users must assess risks such as execution privileges, data exposure, system changes, service disruptions, and third-party service charges, and take appropriate isolation, backup, and verification measures.

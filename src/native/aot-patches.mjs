@@ -103,7 +103,19 @@ function nativeModuleBindings(image) {
     if (offset + count * stride > programSize) fail('native module table is out of bounds');
     return { offset: program + offset, count };
   };
-  const modules = table(66, 40), exports = table(74, 8);
+  const modules = table(66, 40), directories = table(67, 6), exports = table(74, 8);
+  const modulePath = at => {
+    let path = string(image.readUInt32LE(at));
+    let directory = image.readUIntLE(at + 4, 3);
+    // Bun stores either a full path or a filename with parent directories that include their separators.
+    for (let depth = 0; directory !== 0xffffff; depth++) {
+      if (directory >= directories.count || depth >= directories.count) fail('invalid native module directory chain');
+      const record = directories.offset + directory * 6;
+      path = string(image.readUIntLE(record + 3, 3)) + path;
+      directory = image.readUIntLE(record, 3);
+    }
+    return path;
+  };
   const wanted = new Map([['commandsShippedUnderAnyGate', 'commands'], ['getRegistryTools', 'tools'], ['AnthropicFoundry', 'sdk']]);
   const bindings = {};
   for (let number = 0; number < modules.count; number++) {
@@ -117,7 +129,7 @@ function nativeModuleBindings(image) {
       // Library modules have a supported bridge for calls from preload code.
       // Expose this factory only; executable function bindings stay read-only.
       image.writeUInt16LE(image.readUInt16LE(at + 12) | 0x4000, at + 12);
-      bindings[key] = string(image.readUInt32LE(at));
+      bindings[key] = modulePath(at);
       wanted.delete(string(name));
       if (!wanted.size) return bindings;
     }
@@ -257,7 +269,7 @@ function replacePayload(original, section, payload) {
 }
 
 export function enableAotPreload(original, preloadPath) {
-  if (typeof preloadPath !== 'string' || !preloadPath || /[\0\r\n"]/.test(preloadPath)) fail('invalid preload path');
+  if (preloadPath !== undefined && (typeof preloadPath !== 'string' || !preloadPath || /[\0\r\n"]/.test(preloadPath))) fail('invalid preload path');
   const binary = Buffer.from(original), { section, payload, offsets } = readNativeExecutable(binary);
   const { image, record } = readCompiledProgram(payload, offsets);
   if (image.length < 576 || image.readUInt32LE(72) !== 5) fail('preload requires AOT image format 5');
@@ -273,7 +285,10 @@ export function enableAotPreload(original, preloadPath) {
       fail('native runtime is already embedded; start from the original executable');
     }
   }
-  const literal = JSON.stringify(preloadPath).replace(/[\u007f-\uffff]/g, character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  // Installed binaries move from staging to the user's runtime after the startup check.
+  const literal = preloadPath === undefined
+    ? "process.getBuiltinModule('path').join(process.getBuiltinModule('path').dirname(process.execPath),'aot-runtime.mjs')"
+    : JSON.stringify(preloadPath).replace(/[\u007f-\uffff]/g, character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`);
   const bindings = JSON.stringify(nativeModuleBindings(image)).replace(/[\u007f-\uffff]/g, character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`);
   const source = Buffer.from(`globalThis.__clawgodNativeModules=${bindings};await import(process.getBuiltinModule('url').pathToFileURL(${literal}).href);\0`);
   const name = Buffer.from(virtualName + '\0');
@@ -417,19 +432,23 @@ function patchAotText(original, brandingOnly) {
   ]);
   const isProse = value => !identifiers.has(value) && !nativeProgramText.test(value);
   let sdk = 0, version;
+  const counts = { identity: 0, branding: 0, cleanup: 0, skipped: { identity: 0, branding: 0, cleanup: 0 } };
   const identity = text => prepareIdentityTemplate(text, 'system', { customPrompt: 'runtime' });
   for (const entry of strings) {
     const value = entry.text;
-    let next = value;
+    let next = value, category = 'branding';
     if (value === "You are a Claude agent, built on Anthropic's Claude Agent SDK.") {
       sdk++;
+      category = 'identity';
       if (!brandingOnly) next = identity(value);
     } else if (/^You are (?:an? [a-z -]+? for )?Claude Code[,.]/.test(value)) {
+      if (!brandingOnly) category = 'identity';
       next = brandingOnly ? brandApplicationText(value) : identity(value);
     } else if (/^\d+\.\d+\.\d+ \((?:Claude Code|ClawGod_Y)\)$/.test(value)) {
       if (version) fail('multiple native version labels');
       version = value.split(' ')[0]; next = value.replace('(Claude Code)', '(ClawGod_Y)');
     } else if (!brandingOnly && /^(?:You are Claude[.,]|This iteration of Claude is Claude )/.test(value)) {
+      category = 'identity';
       next = identity(value);
     } else if (/^Turn (?:on|off) Claude in Chrome$/.test(value)) {
       next = value.replace('Claude in Chrome', 'Chrome support');
@@ -448,12 +467,20 @@ function patchAotText(original, brandingOnly) {
     // takes the whole rule set once its identity has settled. Program text keeps
     // its wording, except for a sentence it quotes for the model.
     // The cleanup only shortens, so it never needs storage a longer label would.
+    const beforeCleanup = next;
     if (!brandingOnly && isProse(value)) next = cleanBuiltinPromptLiteral(next);
     else if (!brandingOnly && nativeProgramText.test(value)) next = cleanBuiltinScriptStrings(next);
-    if (next !== value && (next.length > value.length || !entry.wide && /[^\x00-\xff]/.test(next))) next = value;
-    if (next !== value) changes.set(entry, next.trim() && next.length >= 2 ? next : '  ');
+    if (next === value) continue;
+    const fits = next.length <= value.length && (entry.wide || !/[^\x00-\xff]/.test(next));
+    const tally = fits ? counts : counts.skipped;
+    if (beforeCleanup !== value) tally[category]++;
+    if (next !== beforeCleanup) tally.cleanup++;
+    if (!fits) continue;
+    changes.set(entry, next.trim() && next.length >= 2 ? next : '  ');
   }
   if (!brandingOnly && sdk !== 1 || !version) fail('native SDK identity or version anchor is missing');
+  // A literal may match two categories. Relocating an unchanged reader below is not a text edit.
+  const replacements = changes.size;
 
   // Bun stores short labels as slices of longer literals. Work on each range
   // once, then point the slices at their new positions in the branded text.
@@ -509,7 +536,7 @@ function patchAotText(original, brandingOnly) {
     }
   }
   applyStringChanges(text, strings, changes);
-  return { binary, version, replacements: changes.size };
+  return { binary, version, replacements, counts };
 }
 
 function applyStringChanges(text, strings, changes) {

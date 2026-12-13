@@ -22,6 +22,8 @@ jobs:
     needs: checks
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    env:
+      CLAWGOD_CI_COVERAGE: ${{ github.workspace }}/dist/aot-coverage.jsonl
     outputs:
       linux: ${{ steps.terminal.outputs.Linux }}
       macos: ${{ steps.terminal.outputs.macOS }}
@@ -39,13 +41,16 @@ jobs:
       - run: bun run build
       - run: bun tests/compat/provider-startup.mjs seed
       - name: Install native AOT runtime
+        id: install
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist/runtime
           tar -xzf dist/clawgod-runtime.tar.gz -C dist/runtime
           bun dist/runtime/install-runtime.mjs latest
-          bun tests/compat/provider-startup.mjs verify
+      - name: Verify provider configuration
+        id: provider
+        run: bun tests/compat/provider-startup.mjs verify
       - name: Check the native terminal
         id: terminal
         shell: bash
@@ -56,6 +61,9 @@ jobs:
           version=$(cat "$HOME/.clawgod/.upstream-version")
           node tests/compat/tui-smoke.mjs --cli "$native" --version "$version" --output "$RUNNER_TEMP/clawgod-tui"
           echo "$RUNNER_OS=$version" >> "$GITHUB_OUTPUT"
+      - name: AOT feature coverage
+        if: always() && steps.install.outcome != 'skipped'
+        run: bun tests/compat/feature-coverage.mjs "${{ steps.install.outcome }}" "${{ steps.provider.outcome }}" "${{ steps.terminal.outcome }}"
       - name: Upload terminal regression evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -72,17 +80,14 @@ jobs:
           bun "$HOME/.clawgod/install-runtime.mjs" --uninstall
           test -f "$HOME/.clawgod/provider.json"
 
-  publish-badge:
-    permissions:
-      contents: write
+  check-versions:
     needs: [checks, native]
     if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Publish supported-Claude-version badge after all checks pass
+      - name: Check that all platforms verified the same Claude Code version
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           version: ${{ needs.native.outputs.linux }}
           macos_version: ${{ needs.native.outputs.macos }}
           windows_version: ${{ needs.native.outputs.windows }}
@@ -91,20 +96,3 @@ jobs:
             echo "::error::The platforms did not verify the same latest version."
             exit 1
           fi
-          tmp=$(mktemp -d)
-          cd "$tmp"
-          cat > claude-version.json <<EOF
-          {
-            "schemaVersion": 1,
-            "label": "Claude tested",
-            "message": "$version",
-            "color": "brightgreen"
-          }
-          EOF
-          git init -q -b badges
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git config user.name "github-actions[bot]"
-          git add claude-version.json
-          git commit -q -m "compat-daily: claude $version verified"
-          git push -fq "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:badges
-          echo "Published badge: claude $version"

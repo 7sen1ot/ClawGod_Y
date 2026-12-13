@@ -3,6 +3,16 @@ export const sessionEntries = new Set([
   'plans', 'file-history', 'session-env', 'shell-snapshots', 'debug',
 ]);
 
+// The compatibility job shares one temporary file across the installer and native processes.
+// Only fixed check names, flags and counts go here. Never serialize prompts or event objects.
+const coverageFile = globalThis.process?.env?.CLAWGOD_CI_COVERAGE;
+const recorded = coverageFile && new Set();
+export const recordCoverage = coverageFile ? (key, value = true) => {
+  if (recorded.has(key)) return;
+  process.getBuiltinModule('fs').appendFileSync(coverageFile, JSON.stringify({ [key]: value }) + '\n');
+  recorded.add(key);
+} : undefined;
+
 export const runtimeEnv = {
   DISABLE_TELEMETRY: '1',
   DO_NOT_TRACK: '1',

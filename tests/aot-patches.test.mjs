@@ -69,6 +69,8 @@ test('AOT updates native identity and version lengths and cached hashes without 
   for (const positionIndependent of [true, false]) {
     const original = fixture(positionIndependent), before = Buffer.from(original);
     const result = patchAotIdentities(original);
+    assert.equal(result.replacements, 3);
+    assert.deepEqual(result.counts, { identity: 1, branding: 1, cleanup: 1, skipped: { identity: 0, branding: 0, cleanup: 0 } });
     assert.deepEqual(original, before, 'the downloaded executable stays intact');
     assert.equal(result.binary.length, original.length);
     const { payload, offsets } = readNativeExecutable(result.binary);
@@ -210,7 +212,9 @@ test('overlapping native labels follow their shortened parent without corrupting
 test('AOT keeps a long shared literal in its own allocation by moving the short literals that read its bytes', () => {
   // The shortened SDK identity frees six bytes: exactly what a three-character reader needs.
   for (const positionIndependent of [true, false]) {
-    const { payload, offsets } = readNativeExecutable(patchAotIdentities(sharedInstruction(positionIndependent, 'for')).binary);
+    const patched = patchAotIdentities(sharedInstruction(positionIndependent, 'for'));
+    assert.equal(patched.replacements, 3, 'relocating the unchanged reader is not an edit');
+    const { payload, offsets } = readNativeExecutable(patched.binary);
     const image = readCompiledImage(payload, offsets);
     const instruction = image.toString('utf16le', 1024, 1024 + image.readUInt32LE(600) * 2);
     assert.equal(instruction, sharedPrompt.replace(agentIntro, 'You are an agent.'));
@@ -265,35 +269,49 @@ test('AOT preload preserves native image offsets and startup flags while appendi
   assert.throws(() => enableAotPreload(patched, 'C:\\runtime.mjs'), /already embedded/);
 });
 
-test('missing optional exports preserve usable bindings while broken native tables fail', () => {
+test('AOT resolves full and split module paths while rejecting broken native tables', () => {
   const binary = preloadFixture(), { payload, offsets } = readNativeExecutable(binary);
   const image = readCompiledImage(payload, offsets);
-  const program = 7200, modules = 680, exports = 720;
+  const program = 7200, modules = 680, exports = 720, directories = 728;
+  const strings = ['B:\\~BUN\\root\\tools.js', 'getRegistryTools', 'chunk-tools.js', '/', '$bunfs/', 'root/'];
   image.writeUInt32LE(program, 288);
   image.writeUInt32LE(image.length - program, 292);
-  image.writeUInt32LE(2, 556);
-  image.writeUInt32LE(16, 116 + 17 * 8);
-  for (const [index, text] of ['/$bunfs/root/tools.js', 'getRegistryTools'].entries()) {
+  image.writeUInt32LE(strings.length, 556);
+  image.writeUInt32LE(strings.length * 8, 116 + 17 * 8);
+  for (const [index, text] of strings.entries()) {
     const offset = 5400 + index * 64;
     image.write(text, 1024 + offset, 'latin1');
     image.writeUInt32LE(offset * 256 + text.length, 624 + index * 8);
     image.writeUInt32LE(0x10000000, 628 + index * 8);
   }
-  for (const [id, offset] of [[66, modules], [74, exports]]) {
+  for (const [id, offset, count] of [[66, modules, 1], [67, directories, 3], [74, exports, 1]]) {
     image.writeUInt32LE(offset, program + 68 + id * 8);
-    image.writeUInt32LE(1, program + 72 + id * 8);
+    image.writeUInt32LE(count, program + 72 + id * 8);
+  }
+  for (let index = 0; index < 3; index++) {
+    const at = program + directories + index * 6;
+    image.writeUIntLE(index === 0 ? 0xffffff : index - 1, at, 3);
+    image.writeUIntLE(index + 3, at + 3, 3);
   }
   image.writeUInt32LE(1, program + exports);
   const warn = console.warn, warnings = [];
   try {
     console.warn = message => warnings.push(message);
-    const next = readNativeExecutable(enableAotPreload(binary, 'C:\\runtime.mjs'));
-    const at = next.offsets.modules_offset + 52;
-    const start = next.payload.readUInt32LE(at + 8);
-    const source = next.payload.toString('ascii', start, start + next.payload.readUInt32LE(at + 12));
-    assert.ok(source.includes('{"tools":"/$bunfs/root/tools.js"}'));
+    for (const [name, directory, expected] of [[0, 0xffffff, strings[0]], [2, 2, '/$bunfs/root/chunk-tools.js']]) {
+      image.writeUInt32LE(name, program + modules);
+      image.writeUIntLE(directory, program + modules + 4, 3);
+      const next = readNativeExecutable(enableAotPreload(binary, 'C:\\runtime.mjs'));
+      const at = next.offsets.modules_offset + 52;
+      const start = next.payload.readUInt32LE(at + 8);
+      const source = next.payload.toString('ascii', start, start + next.payload.readUInt32LE(at + 12));
+      assert.ok(source.includes(JSON.stringify({ tools: expected })), source);
+    }
     assert.match(warnings.join(' '), /commandsShippedUnderAnyGate.*AnthropicFoundry/);
   } finally { console.warn = warn; }
+  for (const parent of [3, 2]) {
+    image.writeUIntLE(parent, program + directories, 3);
+    assert.throws(() => enableAotPreload(binary, 'C:\\runtime.mjs'), /directory chain/);
+  }
   image.writeUInt32LE(2, program + modules + 24);
   assert.throws(() => enableAotPreload(binary, 'C:\\runtime.mjs'), /export range/);
   image.writeUInt32LE(0xffffffff, program + 72 + 74 * 8);

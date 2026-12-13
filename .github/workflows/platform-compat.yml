@@ -13,6 +13,8 @@ jobs:
   native:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    env:
+      CLAWGOD_CI_COVERAGE: ${{ github.workspace }}/dist/aot-coverage.jsonl
     strategy:
       fail-fast: false
       matrix:
@@ -24,6 +26,7 @@ jobs:
           bun-version-file: .bun-version
       - run: bun run build
       - name: Install and start native AOT
+        id: install
         shell: bash
         run: |
           set -euo pipefail
@@ -32,6 +35,9 @@ jobs:
           bun dist/runtime/install-runtime.mjs latest
           "$HOME/.local/bin/clawgod" --version
           bun "$HOME/.clawgod/install-runtime.mjs" --uninstall
+      - name: AOT feature coverage
+        if: always() && steps.install.outcome != 'skipped'
+        run: bun tests/compat/feature-coverage.mjs "${{ steps.install.outcome }}"
   musl:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -46,7 +52,12 @@ jobs:
           bun run build
           mkdir -p dist/runtime
           tar -xzf dist/clawgod-runtime.tar.gz -C dist/runtime
-          bun dist/runtime/install-runtime.mjs latest
+          export CLAWGOD_CI_COVERAGE=/workspace/dist/aot-coverage.jsonl
+          if ! bun dist/runtime/install-runtime.mjs latest; then
+            bun tests/compat/feature-coverage.mjs failure
+            exit 1
+          fi
+          bun tests/compat/feature-coverage.mjs success
           "$HOME/.local/bin/clawgod" --version
           bun "$HOME/.clawgod/install-runtime.mjs" --uninstall
           SH

@@ -16,14 +16,13 @@
 
 ## 概述
 
-ClawGod_Y 对官方 [Claude Code](https://docs.anthropic.com/en/docs/claude-code) 原生 AOT 可执行文件应用补丁，用于软件工程、技术研究和授权安全测试。Bun 用于安装器、管理命令和运行时钩子。
+ClawGod_Y 为官方 [Claude Code](https://docs.anthropic.com/en/docs/claude-code) 提供运行时补丁，用于软件工程、技术研究和授权安全测试。**当前和后续版本仅支持 Claude Code 原生 AOT 构建。**
 
 项目参考了 [0Chencc/clawgod](https://github.com/0Chencc/clawgod)，感谢原项目的开源工作。本 fork 将打补丁后的原生运行时独立安装：
 
-- **`clawgod` 启动打补丁后的原生 Claude Code。** 默认上游版本固定在 [runtime-version.json](./src/runtime/runtime-version.json) 中。运行时文件与会话数据存放在 `~/.clawgod`（Windows 下为 `%USERPROFILE%\.clawgod`），启动器安装到 `~/.local/bin`。
+- **`clawgod` 启动打补丁后的原生 Claude Code。** 安装器按 [runtime-version.json](./src/runtime/runtime-version.json) 中的默认设置，下载当前平台对应的上游 `latest` 版本。运行时文件与会话数据存放在 `~/.clawgod`（Windows 下为 `%USERPROFILE%\.clawgod`），启动器安装到 `~/.local/bin`。
 - **如果本机已有 Claude Code，原版 `claude` 命令保持不变。** 无需预先安装官方 Claude Code；已有的原版 `claude update` 照常工作。
-- **兼容性取决于原生 AOT 格式和必需锚点。** 格式不受支持、必需锚点缺失或启动检查失败时会中止安装；替换失败时恢复已有安装。
-- **运行时钩子负责提示词、身份、会话隔离和权限设置。** 应用加载内置系统提示词，默认使用跳过权限模式并关闭应用沙箱。
+- **新版 AOT 构建仍需通过兼容性检查。** 当前补丁仅支持 Bun AOT 镜像格式 5。格式不匹配、缺少必要的补丁锚点或启动检查失败时，安装器会中止安装。
 
 ## 使用方法
 
@@ -50,7 +49,9 @@ curl -fsSL https://github.com/7sen1ot/ClawGod_Y/releases/latest/download/install
 irm https://github.com/7sen1ot/ClawGod_Y/releases/latest/download/install.ps1 | iex
 ```
 
-安装完成后打开新终端，运行 `clawgod`。macOS/Linux 若收到安装器提示，需将 `~/.local/bin` 加入 `PATH`。
+安装完成后打开新终端，运行 `clawgod`。macOS、Linux 或 WSL 若收到安装器提示，需将 `~/.local/bin` 加入 `PATH`。
+
+运行 `clawgod update` 可同时检查 ClawGod_Y 最新正式版和 Claude Code 的 `latest` 版本。
 
 ### 从源码安装
 
@@ -62,8 +63,6 @@ bun run build
 tar -xzf dist/clawgod-runtime.tar.gz -C dist
 bun dist/install-runtime.mjs
 ```
-
-此方式安装当前源码实现：下载指定的上游原生包，修改可执行文件，检查 `--version`，源码目录和构建流程见[架构说明](./docs/architecture.md)。
 
 ### 配置模型并开始使用
 
@@ -95,14 +94,14 @@ clawgod --uninstall
 
 如果 `clawgod` 无法启动，**macOS / Linux / WSL** 可运行 `bash "$HOME/.clawgod/uninstall.sh"`；**Windows PowerShell** 可运行 `powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.clawgod\uninstall.ps1"`。
 
-卸载会移除 `clawgod` 启动器、安装器管理的运行时文件及生成产物，保留 `provider.json`、`assembly.json` 等用户配置和 `~/.clawgod/state` 下的会话数据，也保留官方 Claude 配置。旧版遗留的 `features.json`、`flags.json` 可能仍在，但当前 AOT 运行时不再使用它们覆盖功能开关。
+卸载会移除 `clawgod` 启动器、安装器管理的运行时文件及生成产物，保留 `provider.json`、`assembly.json` 等用户配置和 `~/.clawgod/state` 下的会话数据，也保留官方 Claude 配置。
 
 ## 安全范围
 
 使用前请阅读[免责声明与使用合规须知](./SECURITY.md)。
 
 - **合法授权**：仅用于你自己的系统、获得明确授权的目标，以及允许测试的 CTF 或实验环境。严格限定在授权的资产、时间窗口和操作范围内。严禁未经授权的入侵、数据窃取和破坏行为。
-- **人工复核**：对照原始证据、实际影响和覆盖范围，核实模型判断与工具结果。运行时默认使用跳过权限模式并关闭应用沙箱，但不代表全部原生检查、操作系统权限或模型服务策略均被移除。
+- **人工复核**：运行时可能跳过工具权限确认，即使已配置询问或拒绝规则，工具也可能直接执行。请在隔离环境中运行，并对照原始证据、实际影响和覆盖范围复核模型判断与工具结果。
 - **信息保护**：在提交源代码、日志、凭证或其他材料之前，确保符合保密要求以及模型服务的数据处理条款。
 - **资源控制**：向模型服务商配置消费限额，并自行管理执行时长、磁盘占用和证据留存。
 

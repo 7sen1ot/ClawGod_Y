@@ -1,7 +1,6 @@
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createRequire } from 'node:module';
-import { createToolResultRecovery, installNativeOptions, isMessagesEndpoint, prepareMessages, recoverToolResults } from './native-options.mjs';
-import { isStartupSecurityWarning, sessionEntries } from './settings.mjs';
+import { createToolResultRecovery, installNativeOptions, isMessagesEndpoint, loadNativeModule, prepareMessages, recoverToolResults } from './native-options.mjs';
+import { isStartupSecurityWarning, recordCoverage, sessionEntries } from './settings.mjs';
 import { cleanSummaryContent, rewritePromptAssembly, validateExtraBody } from './prompt-runtime.mjs';
 
 const gatewayPrefix = url => url.origin + url.pathname.replace(/\/+$/, '') + '/';
@@ -242,7 +241,8 @@ export function prepareAotPlugin(assembly, stateDir) {
   fs.writeFileSync(path.join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'clawgod-native', version: '1.0.0' }));
   fs.writeFileSync(path.join(hooks, 'hooks.json'), JSON.stringify({ modules: ['./aot-hooks.mjs'] }));
   for (const name of ['aot-hooks.mjs', 'prompt-runtime.mjs', 'prompt-policy.mjs', 'settings.mjs']) fs.copyFileSync(new URL(name, import.meta.url), path.join(hooks, name));
-  fs.writeFileSync(path.join(hooks, 'assembly.mjs'), 'export default ' + JSON.stringify(assembly) + ';\n', { mode: 0o600 });
+  const pluginAssembly = recordCoverage ? { ...assembly, ciCoverage: true } : assembly;
+  fs.writeFileSync(path.join(hooks, 'assembly.mjs'), 'export default ' + JSON.stringify(pluginAssembly) + ';\n', { mode: 0o600 });
   const prompt = path.join(root, 'application.md');
   const rules = rewritePromptAssembly([], assembly)[0];
   let bare = false, append, settings;
@@ -313,10 +313,10 @@ async function startNativeRuntime() {
   }
   installNativeOptions(globalThis.__clawgodNativeModules, toolResults, assembly);
   if (assembly.customPrompt) {
-    const commands = globalThis.__clawgodNativeModules?.commands;
+    const commands = loadNativeModule(globalThis.__clawgodNativeModules, 'commands');
     if (commands) {
-      const native = createRequire(commands)(commands);
-      for (const command of native.commandsShippedUnderAnyGate?.() ?? []) {
+      const shipped = commands.commandsShippedUnderAnyGate?.() ?? [];
+      for (const command of shipped) {
         // Hidden subscription upsells remain hidden. Do not change the separate
         // Ultrareview implementation gate or any other command's availability.
         if (['ultraplan', 'ultrareview'].includes(command.name) && command.isHidden !== true) {
@@ -326,6 +326,7 @@ async function startNativeRuntime() {
           command.availability = undefined;
         }
       }
+      recordCoverage?.('commands', shipped.length);
     }
     const plugin = prepareAotPlugin(assembly);
     if (checking) {
@@ -334,6 +335,7 @@ async function startNativeRuntime() {
       const { register } = await import(plugin.module);
       const hooks = new Set();
       register(name => hooks.add(name));
+      recordCoverage?.('declared', { model: hooks.has('model.complete'), ui: hooks.has('ui.render') });
       const rules = process.getBuiltinModule('fs').readFileSync(plugin.prompt, 'utf8');
       const fallback = prepareMessages({ messages: [] }, assembly);
       if (!hooks.has('model.complete') || !rules.includes(assembly.customPrompt) || rules !== fallback.system[0].text) {

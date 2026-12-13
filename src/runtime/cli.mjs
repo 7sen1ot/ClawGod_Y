@@ -15,13 +15,15 @@ if (process.argv[2] === 'import') {
   catch (error) { console.error('[clawgod] ' + error.message); process.exit(1); }
   process.exit(0);
 }
-if (process.argv.length === 3 && process.argv[2] === '--uninstall') {
-  await (await import('../installer/install-runtime.mjs')).uninstallRuntime();
-  process.exit(0);
-}
-if (['update', 'upgrade'].includes(process.argv[2])) {
-  if (process.argv.length > 4) throw new Error('Usage: clawgod update [latest|stable|version]');
-  (await import('../installer/install-runtime.mjs')).installRuntime(process.argv[3] || 'latest');
+if (['update', 'upgrade'].includes(process.argv[2]) || (process.argv.length === 3 && process.argv[2] === '--uninstall')) {
+  try {
+    const installer = await import('../installer/install-runtime.mjs');
+    if (process.argv[2] === '--uninstall') await installer.uninstallRuntime();
+    else {
+      if (process.argv.length > 4) throw new Error('Usage: clawgod update [latest|stable|version]');
+      await installer.installRuntime(process.argv[3] || 'latest', { update: true });
+    }
+  } catch (error) { console.error('[clawgod] ' + error.message); process.exit(1); }
   process.exit(0);
 }
 if (!globalThis.__clawgodNativeRuntime) throw new Error('[clawgod] Use the clawgod launcher to run the native AOT executable.');

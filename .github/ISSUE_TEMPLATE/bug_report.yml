@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a problem with ClawGod
+description: Report a problem with ClawGod_Y
 labels: ["bug"]
 body:
   - type: input
@@ -13,24 +13,25 @@ body:
   - type: input
     id: claude-version
     attributes:
-      label: ClawGod_Y Runtime Version
-      placeholder: "e.g. 2.1.90 (run: claude --version)"
+      label: Claude Code version used by ClawGod_Y
+      description: Run `clawgod --version` and paste the output. If the command fails, include the error instead.
+      placeholder: "2.1.346 (ClawGod_Y)"
     validations:
       required: true
 
   - type: textarea
     id: description
     attributes:
-      label: What happened? Paste error log
-      description: Paste error messages if any.Paste error log
+      label: What happened?
+      description: Describe the problem and include any relevant error messages. Remove credentials and sensitive data before posting.
       render: shell
     validations:
       required: true
-      
+
   - type: textarea
     id: screenshot
     attributes:
       label: Screenshot (optional)
       description: Drag and drop if helpful.
     validations:
-      required: true
+      required: false

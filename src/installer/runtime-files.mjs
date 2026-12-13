@@ -21,7 +21,7 @@ export const obsoleteFiles = [
 
 export const generatedFiles = [
   'cli.original.cjs', 'cli.original.cjs.bak', 'cli.original.js', 'cli.original.js.bak',
-  '.source-version', '.upstream-version', '.clawgod-version', 'source-backup.json', 'pathmap.json',
+  '.source-version', '.upstream-version', '.clawgod-version', '.upstream.tgz', 'source-backup.json', 'pathmap.json',
   'lean-settings.json', 'claude.fallback', 'claude.fallback.exe',
   'clawgod.native', 'clawgod.native.exe',
   'generated-probes.mjs', '.compiled-runtime',

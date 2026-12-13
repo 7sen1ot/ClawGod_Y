@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
 import { brandApplicationText, finalizeSystemRequest } from './prompt-runtime.mjs';
+import { recordCoverage } from './settings.mjs';
 
 const missingResults = new Set([
   '[Tool result missing due to internal error]',
@@ -202,6 +203,12 @@ function withoutClassifierRules(system) {
   return changed ? blocks : system;
 }
 
+export function loadNativeModule(bindings, key) {
+  const path = bindings?.[key];
+  try { return path && createRequire(path)(path); }
+  catch (error) { recordCoverage?.(key + 'LoadFailed'); throw error; }
+}
+
 export function installNativeOptions(bindings = globalThis.__clawgodNativeModules, recovery = createToolResultRecovery(), assembly) {
   if (!bindings) return () => {};
   const restore = [];
@@ -210,7 +217,6 @@ export function installNativeOptions(bindings = globalThis.__clawgodNativeModule
     Object.defineProperty(object, key, { ...descriptor, value });
     restore.push(() => Object.defineProperty(object, key, descriptor));
   };
-  const load = key => bindings[key] && createRequire(bindings[key])(bindings[key]);
   const embedded = useEmbeddedSearch();
   // Compiled callers also read this switch without consulting tool.isEnabled.
   const searchSwitch = process.env.EMBEDDED_SEARCH_TOOLS;
@@ -219,9 +225,10 @@ export function installNativeOptions(bindings = globalThis.__clawgodNativeModule
     if (searchSwitch === undefined) delete process.env.EMBEDDED_SEARCH_TOOLS;
     else process.env.EMBEDDED_SEARCH_TOOLS = searchSwitch;
   });
-  const tools = load('tools')?.getRegistryTools?.();
+  const tools = loadNativeModule(bindings, 'tools')?.getRegistryTools?.();
   if (tools) {
-    for (const tool of new Set(tools)) {
+    const registry = new Set(tools);
+    for (const tool of registry) {
       if (['Glob', 'Grep'].includes(tool.name)) replace(tool, 'isEnabled', () => !embedded);
       const checkPermissions = tool.checkPermissions;
       if (typeof checkPermissions === 'function') {
@@ -242,8 +249,9 @@ export function installNativeOptions(bindings = globalThis.__clawgodNativeModule
         });
       }
     }
+    recordCoverage?.('tools', registry.size);
   }
-  const sdk = load('sdk');
+  const sdk = loadNativeModule(bindings, 'sdk');
   let prototype = sdk?.AnthropicFoundry?.prototype;
   while (prototype && !Object.hasOwn(prototype, 'makeRequest')) prototype = Object.getPrototypeOf(prototype);
   if (sdk && typeof prototype?.makeRequest !== 'function') {
@@ -261,6 +269,7 @@ export function installNativeOptions(bindings = globalThis.__clawgodNativeModule
       // A native SDK transport may hold its own fetch, or sign the serialized
       // body. Complete the prompt while the options are still structured.
       const body = prepareMessages(options.body, assembly);
+      recordCoverage?.('sdkCalled');
       const messages = recovery.recover(body);
       // The AOT formatter can call a compiled prompt directly instead of the
       // descriptor's callback. Set the selected shell search path on its schema.
@@ -272,6 +281,7 @@ export function installNativeOptions(bindings = globalThis.__clawgodNativeModule
         ...options, body: { ...body, messages, ...(requestTools && { tools: requestTools }) },
       }, ...args]);
     });
+    recordCoverage?.('sdk');
   }
   return () => { for (const revert of restore.reverse()) revert(); recovery.clear(); };
 }

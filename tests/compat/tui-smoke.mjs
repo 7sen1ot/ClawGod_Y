@@ -1,17 +1,29 @@
 #!/usr/bin/env node
 // @ts-check
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
-import { parseArgs } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import pty from '@lydell/node-pty';
 import xterm from '@xterm/headless';
+import { recordCoverage } from '../../src/runtime/settings.mjs';
 
 const PROMPT = 'clawgod-smoke-182';
+const CONTINUE = 'clawgod-resume-182';
 const REPLY = 'CLAWGOD_TUI_OK_182';
 const MISSING_API = 'has no Bun.ant.CellSegmenter';
 const { Terminal } = xterm;
+
+/** @param {string} projects */
+function savedTurn(projects) {
+  return existsSync(projects) && readdirSync(projects, { recursive: true }).some(file => {
+    if (!file.endsWith('.jsonl')) return false;
+    const transcript = readFileSync(join(projects, file), 'utf8');
+    return transcript.includes(PROMPT) && transcript.includes(REPLY);
+  });
+}
 
 /** @typedef {{cli: string, native?: string, version: string, output: string, timeout: number}} Options */
 
@@ -33,16 +45,36 @@ async function runCase(args, name, command) {
   /** @type {{path: string, saw_prompt: boolean}[]} */
   const requests = [];
   const rules = name === 'clawgod' ? readFileSync(join(dirname(args.cli), 'system-prompt.md'), 'utf8').trim() : undefined;
+  const record = name === 'clawgod' ? recordCoverage : undefined;
+  const debug = join(home, 'events.log'), resumeDebug = join(home, 'resume-events.log');
+  let resumed;
   let apiError;
   const server = createServer((request, response) => {
     const handle = async () => {
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      const sawPrompt = JSON.stringify(body.messages || []).includes(PROMPT);
-      if (sawPrompt && rules !== undefined && (!body.thread || body.thread.type === 'create')) {
+      const messages = JSON.stringify(body.messages || []);
+      const completion = request.method === 'POST' && /\/messages\/?(?:\?|$)/.test(request.url || '');
+      const sawPrompt = completion && messages.includes(PROMPT);
+      const fullContext = !body.thread || body.thread.type === 'create';
+      if (completion && messages.includes(CONTINUE)) {
+        if (sawPrompt && messages.includes(REPLY)) resumed = true;
+        else if (fullContext) resumed ??= false;
+      }
+      if (sawPrompt && rules !== undefined && fullContext) {
         const system = typeof body.system === 'string' ? body.system : body.system?.map(block => block.text).join('\n');
-        if (!rules || system?.split(rules).length !== 2) throw new Error('Missing or duplicated application prompt');
+        if (!rules || system?.split(rules).length !== 2) {
+          record?.('promptFailed');
+          throw new Error('Missing or duplicated application prompt');
+        }
+        record?.('prompt');
+        // The installed rules themselves may mention other brands. Only check upstream declarations outside them.
+        if (record) {
+          if (!/\bYou are Aide\b/.test(rules) || /\bYou are (?:a )?Claude(?: Code| agent)?\b/i.test(system.replace(rules, ''))) record('identityFailed');
+          else record('aide');
+        }
+        if (body.tools?.some(tool => tool.name === 'Read')) record?.('readTool');
       }
       requests.push({ path: request.url || '/', saw_prompt: sawPrompt });
       const message = {
@@ -88,6 +120,10 @@ async function runCase(args, name, command) {
     ANTHROPIC_API_KEY: 'ci-local-only', ANTHROPIC_BASE_URL: `http://127.0.0.1:${address.port}`,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1',
   };
+  if (record) {
+    env['CLAWGOD_CI_COVERAGE'] = process.env.CLAWGOD_CI_COVERAGE;
+    command.push('--debug-file', debug);
+  }
   if (args.native) env['CLAUDE_CODE_EXECPATH'] = args.native;
   if (process.platform === 'win32') {
     for (const [key, suffix] of [['APPDATA', 'Roaming'], ['LOCALAPPDATA', 'Local']]) {
@@ -164,6 +200,25 @@ async function runCase(args, name, command) {
       }
       await delay(50);
     }
+    if (record && passed && !apiError) {
+      // The terminal can render before the session writer flushes its first turn.
+      const projects = join(home, '.clawgod', 'state', 'projects');
+      for (let n = 0; n < 30 && !savedTurn(projects); n++) await delay(100);
+      const saved = savedTurn(projects);
+      record('filesystem', saved && !savedTurn(join(config, 'projects')));
+      if (saved) {
+        if (!terminalExited) terminal.kill(process.platform === 'win32' ? undefined : 'SIGKILL');
+        for (let n = 0; n < 30 && !terminalExited; n++) await delay(100);
+        if (terminalExited) {
+          try {
+            const { stdout } = await promisify(execFile)(args.cli, ['--debug-file', resumeDebug, '--continue', '--print', CONTINUE],
+              { cwd, env, timeout: 30000, windowsHide: true });
+            if (!stdout.includes(REPLY)) record('resume', false);
+            else if (resumed !== undefined) record('resume', resumed);
+          } catch { record('resume', false); }
+        }
+      }
+    }
   } catch (error) {
     reason = error.message;
     throw error;
@@ -177,6 +232,17 @@ async function runCase(args, name, command) {
       await pending;
       server.closeAllConnections();
       await new Promise(accept => server.close(() => accept(undefined)));
+      if (apiError && passed) { passed = false; reason = 'local API verification failed'; }
+      // The plugin worker has no access to the parent process or its file handles.
+      if (record) {
+        const logs = [debug, resumeDebug].filter(file => existsSync(file)).map(file => readFileSync(file, 'utf8')).join('\n');
+        const loaded = [...logs.matchAll(/hooks module clawgod-native@inline loaded .*events: ([^\r\n]+)/g)]
+          .flatMap(match => match[1].split(/,\s*/));
+        for (const event of ['ui.render', 'model.complete']) {
+          if (loaded.includes(event) && /plugin\.register: clawgod-native .*: admitted/.test(logs)) record(event + '.registered');
+          if (logs.includes('[clawgod-native] console.log: clawgod-ci:' + event)) record(event + '.triggered');
+        }
+      }
       writeFileSync(join(args.output, `${name}.raw.log`), raw);
       writeFileSync(join(args.output, `${name}.screen.txt`), visible());
       screen.dispose();
