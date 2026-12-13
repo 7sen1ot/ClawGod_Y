@@ -302,6 +302,18 @@ test('SSE accepts CRLF, bare CR, no-space data, comments, multiline JSON and unt
   }
 });
 
+test('SSE preserves content followed by refusal in the same delta', async () => {
+  const wire = encodeEvents([
+    chunk({ content: 'Answer. ', refusal: 'Cannot ' }),
+    chunk({ content: null, refusal: 'continue.' }, 'content_filter'),
+  ]);
+  const events = await readEvents(await setup(() => streamResponse(wire, 3)).send({ stream: true }));
+  checkLifecycle(events);
+  const text = events.filter(e => e.delta?.type === 'text_delta').map(e => e.delta.text).join('');
+  assert.equal(text, 'Answer. Cannot continue.');
+  assert.equal(events.at(-2).delta.stop_reason, 'refusal');
+});
+
 test('SSE handles empty completion, missing usage, inline usage and all supported finish reasons', async () => {
   for (const [reason, expected] of [['stop', 'end_turn'], ['length', 'max_tokens'], ['content_filter', 'refusal']]) {
     for (const inline of [false, true]) {

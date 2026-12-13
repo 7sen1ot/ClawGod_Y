@@ -266,8 +266,8 @@ function createStreamTranslator(model, recordUsage, saveReply) {
       emit('message_start', { message });
     }
     let delta = choice.delta || {};
-    let text = delta.content || delta.refusal;
-    if (text) {
+    for (const text of [delta.content, delta.refusal]) {
+      if (text == null || text === '') continue;
       textValue(text);
       if (activeTool) pendingText += text;
       else emitText(text);
