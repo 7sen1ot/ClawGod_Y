@@ -3,7 +3,7 @@ name: AOT compatibility
 on:
   workflow_call:
   schedule:
-    - cron: '17 1 * * *'
+    - cron: '17 23 * * *'
       timezone: Asia/Shanghai
   workflow_dispatch:
   push:
