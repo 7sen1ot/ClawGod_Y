@@ -269,6 +269,54 @@ test('AOT preload preserves native image offsets and startup flags while appendi
   assert.throws(() => enableAotPreload(patched, 'C:\\runtime.mjs'), /already embedded/);
 });
 
+test('format 6 reads shifted string counts and grows only the final data section on PE and Mach-O', () => {
+  const pe = preloadFixture(), { payload, offsets } = readNativeExecutable(pe);
+  const image = readCompiledImage(payload, offsets);
+  image.writeUInt32LE(6, 72);
+  image.writeUInt32LE(0x1000, 376); // No longer the flags field.
+  image.copy(image, 672, 576, 580);
+  image.writeUInt32LE(672, 112 + 11 * 8);
+  image.fill(0, 564, 584);
+  image.writeUInt32LE(1, 572); image.writeUInt32LE(1, 580);
+  const data = pe.subarray(512), header = pe.subarray(0, 512);
+  header.writeUInt16LE(3, 70);
+  const mach = Buffer.alloc(512);
+  mach.writeUInt32LE(0xfeedfacf); mach.writeUInt32LE(0x01000007, 4);
+  mach.writeUInt32LE(3, 16); mach.writeUInt32LE(3 * 152, 20);
+  for (let index = 0; index < 3; index++) {
+    const relative = index * 4096, size = index === 2 ? data.length - relative : 4096;
+    const section = 328 + index * 40;
+    header.write(index === 1 ? '.buncode' : '.bundata', section);
+    header.writeUInt32LE(size, section + 8); header.writeUInt32LE(4096 + relative, section + 12);
+    header.writeUInt32LE(size, section + 16); header.writeUInt32LE(512 + relative, section + 20);
+    const segment = 32 + index * 152, name = ['__BUN', '__BUN_CODE', '__BUN_DATA'][index];
+    mach.writeUInt32LE(0x19, segment); mach.writeUInt32LE(152, segment + 4);
+    mach.write(name, segment + 8); mach.writeUInt32LE(1, segment + 64);
+    mach.write(index === 1 ? '__bun_code' : '__bun_data', segment + 72); mach.write(name, segment + 88);
+    for (const at of [segment + 24, segment + 104]) {
+      mach.writeUInt32LE(4096 + relative, at); mach.writeUInt32LE(size, at + 8);
+      mach.writeUInt32LE(512 + relative, at + 16);
+    }
+    mach.writeUInt32LE(size, segment + 48);
+  }
+  for (const binary of [pe, Buffer.concat([mach, data])]) {
+    const { binary: branded, replacements } = patchAotIdentities(binary);
+    assert.equal(replacements, 3);
+    const patched = enableAotPreload(branded);
+    const next = readNativeExecutable(patched), updated = readCompiledImage(next.payload, next.offsets);
+    assert.equal(next.section.tailOffset, 512 + 8192);
+    assert.equal(next.offsets.modules_size, offsets.modules_size + 52);
+    assert.equal(updated.readUInt32LE(376), 0x1000);
+    assert.equal(updated.readUInt32LE(384), 2 | 8 | 32);
+    assert.deepEqual(patched.subarray(512 + 4096, 512 + 8192), branded.subarray(512 + 4096, 512 + 8192));
+    assert.equal(patched.readUInt32LE(binary === pe ? 408 + 8 : 336 + 112), next.payload.length + 8 - 8192);
+  }
+  header.writeUInt32LE(8193, 368 + 12);
+  assert.throws(() => readNativeExecutable(pe), /Invalid split PE/);
+  mach.writeUInt32LE(512 + 4095, 184 + 120);
+  assert.throws(() => readNativeExecutable(Buffer.concat([mach, data])), /Invalid split Mach-O/);
+});
+
 test('AOT resolves full and split module paths while rejecting broken native tables', () => {
   const binary = preloadFixture(), { payload, offsets } = readNativeExecutable(binary);
   const image = readCompiledImage(payload, offsets);
@@ -324,7 +372,7 @@ test('AOT rejects unsupported formats, missing identity anchors and unresolvable
     change(readCompiledImage(payload, offsets));
     return binary;
   };
-  assert.throws(() => patchAotIdentities(corrupt(image => image.writeUInt32LE(6, 72))), /unsupported image format 6/);
+  assert.throws(() => patchAotIdentities(corrupt(image => image.writeUInt32LE(7, 72))), /unsupported image format 7/);
   assert.throws(() => patchAotIdentities(corrupt(image => image[93] = 2)), /unsupported image string layout/);
   assert.throws(() => patchAotIdentities(corrupt(image => image.writeUInt32LE(64 * 128 + 20, 608))), /version anchor/);
   assert.throws(() => patchAotIdentities(corrupt(image => image[1024 + 5100] = 88)), /SDK identity/);

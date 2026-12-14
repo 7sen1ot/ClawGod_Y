@@ -6,17 +6,26 @@ function fail(message) { throw new Error(`[clawgod] AOT patch: ${message}`); }
 
 const align = (value, alignment) => Math.ceil(value / alignment) * alignment;
 
+// Format 6 adds one section descriptor at 328. The section directory
+// entries we read retain their indices, but later header fields move by 8.
+function imageHeaderShift(image) {
+  const format = image.readUInt32LE(72);
+  if (format !== 5 && format !== 6) fail(`unsupported image format ${format}`);
+  if (image.length < (format === 6 ? 592 : 576) || image[93] > 1) fail('unsupported image string layout');
+  return format === 6 ? 8 : 0;
+}
+
 // Module/export names can live in Bun's prefix-coded text table, unlike the
 // materialized prompt literals below. Resolve optional native modules by
 // export name rather than version-specific chunk filenames.
-function nativeModuleBindings(image) {
+function nativeModuleBindings(image, shift) {
   const program = image.readUInt32LE(288);
   if (!program) return {};
   const programSize = image.readUInt32LE(292);
   slice(image, program, programSize);
   const section = id => slice(image, image.readUInt32LE(112 + id * 8), image.readUInt32LE(116 + id * 8));
   const words = section(11), listed = section(12), text = section(13), headers = section(17), constants = section(15);
-  const base = image.readUInt32LE(556), count = image.readUInt32LE(564), codedCount = image.readUInt32LE(568);
+  const base = image.readUInt32LE(556 + shift), count = image.readUInt32LE(564 + shift), codedCount = image.readUInt32LE(568 + shift);
   const range = at => {
     const word = listed.readUInt32LE(at * 4);
     return word & 255 ? [word >>> 8, word & 255] : [listed.readUInt32LE(at * 4 + 4), listed.readUInt32LE(at * 4 + 8)];
@@ -141,7 +150,9 @@ function nativeModuleBindings(image) {
 function replacePayload(original, section, payload) {
   const data = Buffer.alloc(8 + payload.length);
   data.writeBigUInt64LE(BigInt(payload.length)); payload.copy(data, 8);
-  const { rawOffset, rawSize } = section, end = rawOffset + rawSize;
+  const { rawOffset, rawSize, tailOffset = rawOffset } = section, end = rawOffset + rawSize;
+  const tailLength = data.length - (tailOffset - rawOffset);
+  if (tailLength <= 0) fail('payload does not reach the final Bun section');
   if (section.format === 'PE') {
     const pe = original.readUInt32LE(60), optional = pe + 24;
     const table = optional + original.readUInt16LE(pe + 20), count = original.readUInt16LE(pe + 6);
@@ -150,15 +161,15 @@ function replacePayload(original, section, payload) {
     let header;
     for (let index = 0; index < count; index++) {
       const at = table + index * 40, offset = original.readUInt32LE(at + 20), size = original.readUInt32LE(at + 16);
-      if (offset === rawOffset && size === rawSize) header = at;
-      else if (size && offset + size > rawOffset) fail('.bun must be the last PE file section');
+      if (offset === tailOffset && offset + size === end) header = at;
+      else if (size && offset + size > tailOffset) fail('.bun must be the last PE file section');
     }
     if (header === undefined) fail('PE .bun section header not found');
-    const size = Math.max(rawSize, align(data.length, fileAlignment)), delta = size - rawSize;
+    const size = Math.max(end - tailOffset, align(tailLength, fileAlignment)), delta = size - (end - tailOffset);
     const result = Buffer.alloc(original.length + delta);
     original.copy(result, 0, 0, rawOffset); data.copy(result, rawOffset); original.copy(result, end + delta, end);
-    result.writeUInt32LE(data.length, header + 8); result.writeUInt32LE(size, header + 16);
-    result.writeUInt32LE(align(result.readUInt32LE(header + 12) + data.length, sectionAlignment), optional + 56);
+    result.writeUInt32LE(tailLength, header + 8); result.writeUInt32LE(size, header + 16);
+    result.writeUInt32LE(align(result.readUInt32LE(header + 12) + tailLength, sectionAlignment), optional + 56);
     result.writeUInt32LE(0, optional + 64);
     // Editing a signed executable invalidates its old Authenticode signature.
     result.fill(0, optional + 112 + 4 * 8, optional + 112 + 5 * 8);
@@ -210,7 +221,7 @@ function replacePayload(original, section, payload) {
       if (size < 8 || at + size > original.length) fail('invalid Mach-O load command');
       const name = command === 0x19 ? original.toString('ascii', at + 8, at + 24).replace(/\0+$/, '') : '';
       commands.push({ at, command, name });
-      if (name === '__BUN') bun = at;
+      if (name === (section.tailOffset === undefined ? '__BUN' : '__BUN_DATA')) bun = at;
       at += size;
     }
     if (bun === undefined) fail('Mach-O __BUN segment not found');
@@ -249,7 +260,7 @@ function replacePayload(original, section, payload) {
         const sections = result.readUInt32LE(at + 64);
         for (let index = 0; index < sections; index++) {
           const item = at + 72 + index * 80, offset = result.readUInt32LE(item + 48);
-          if (at === bun && offset === rawOffset) result.writeBigUInt64LE(BigInt(data.length), item + 40);
+          if (at === bun && offset === tailOffset) result.writeBigUInt64LE(BigInt(tailLength), item + 40);
           else {
             shift32(item + 48);
             if (name === '__LINKEDIT') result.writeBigUInt64LE(result.readBigUInt64LE(item + 32) + BigInt(vmDelta), item + 32);
@@ -272,7 +283,7 @@ export function enableAotPreload(original, preloadPath) {
   if (preloadPath !== undefined && (typeof preloadPath !== 'string' || !preloadPath || /[\0\r\n"]/.test(preloadPath))) fail('invalid preload path');
   const binary = Buffer.from(original), { section, payload, offsets } = readNativeExecutable(binary);
   const { image, record } = readCompiledProgram(payload, offsets);
-  if (image.length < 576 || image.readUInt32LE(72) !== 5) fail('preload requires AOT image format 5');
+  const shift = imageHeaderShift(image);
   const trailerAt = payload.length - 48, fields = Buffer.from(payload.subarray(trailerAt, trailerAt + 32));
   const argvOffset = fields.readUInt32LE(20), argvLength = fields.readUInt32LE(24);
   const originalArgv = slice(payload, argvOffset, argvLength).toString('utf8');
@@ -289,14 +300,14 @@ export function enableAotPreload(original, preloadPath) {
   const literal = preloadPath === undefined
     ? "process.getBuiltinModule('path').join(process.getBuiltinModule('path').dirname(process.execPath),'aot-runtime.mjs')"
     : JSON.stringify(preloadPath).replace(/[\u007f-\uffff]/g, character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`);
-  const bindings = JSON.stringify(nativeModuleBindings(image)).replace(/[\u007f-\uffff]/g, character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  const bindings = JSON.stringify(nativeModuleBindings(image, shift)).replace(/[\u007f-\uffff]/g, character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`);
   const source = Buffer.from(`globalThis.__clawgodNativeModules=${bindings};await import(process.getBuiltinModule('url').pathToFileURL(${literal}).href);\0`);
   const name = Buffer.from(virtualName + '\0');
   const argv = Buffer.from(`${originalArgv} --preload=${virtualName}\0`);
   // The original image and every existing payload offset stay in place.
   record.writeUInt32LE(record.readUInt32LE(12) | 8, 12);
   image[89] = 0; image[92] |= 1;
-  image.writeUInt32LE((image.readUInt32LE(376) | 2 | 8 | 32) >>> 0, 376);
+  image.writeUInt32LE((image.readUInt32LE(376 + shift) | 2 | 8 | 32) >>> 0, 376 + shift);
   const nameAt = trailerAt, sourceAt = nameAt + name.length, argvAt = sourceAt + source.length;
   const beforeTable = argvAt + argv.length, tableAt = align(beforeTable - table, 128) + table;
   const module = Buffer.alloc(52);
@@ -323,15 +334,14 @@ function stringHash(text) {
   return Number(Bun.hash.rapidhash(bytes) & 0xffffffn) || 0x800000;
 }
 
-// Bun image format 5. References may share text,
+// References may share text,
 // but their lengths and cached hashes live in three different tables.
 function imageStrings(image) {
-  if (image.readUInt32LE(72) !== 5) fail(`unsupported image format ${image.readUInt32LE(72)}`);
-  if (image.length < 576 || image[93] > 1) fail('unsupported image string layout');
+  const shift = imageHeaderShift(image);
   const positionIndependent = image[93] === 1;
   const section = id => slice(image, image.readUInt32LE(112 + id * 8), image.readUInt32LE(116 + id * 8));
   const words = section(11), listed = section(12), text = section(13), constants = section(15), records = section(17);
-  const wordCount = image.readUInt32LE(564), placedCount = image.readUInt32LE(572);
+  const wordCount = image.readUInt32LE(564 + shift), placedCount = image.readUInt32LE(572 + shift);
   const recordSize = positionIndependent ? 8 : 24;
   if (records.length % recordSize || words.length < wordCount * 4 || constants.length % 4 || placedCount * 8 > constants.length) fail('invalid string table sizes');
   const constantCount = constants.length / 4 - placedCount;

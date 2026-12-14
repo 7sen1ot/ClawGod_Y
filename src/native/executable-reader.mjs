@@ -108,6 +108,18 @@ function findSectionElf(buf) {
   return match;
 }
 
+// Split Bun executables map one length-prefixed payload as data / code / data.
+// Only the last data section can grow when the module table is extended.
+function splitPayload(parts, format, os, arch) {
+  const [first, code, last] = parts;
+  if (parts.length !== 3 || first.kind !== 'data' || code.kind !== 'code' || last.kind !== 'data' ||
+      !last.size || ![first, code].every((part, i) => part.size &&
+        part.offset + part.size === parts[i + 1].offset && part.address + part.size === parts[i + 1].address)) {
+    die(`Invalid split ${format} Bun sections`);
+  }
+  return { format, os, arch, rawOffset: first.offset, rawSize: last.offset + last.size - first.offset, tailOffset: last.offset };
+}
+
 function findSectionMacho(buf) {
   if (buf.length < MACH_HDR_SIZE_64) die('Mach-O too small');
   const cputype = buf.readUInt32LE(MACH_CPUTYPE_OFF);
@@ -120,6 +132,7 @@ function findSectionMacho(buf) {
   if (sizeofcmds === 0 || MACH_HDR_SIZE_64 + sizeofcmds > buf.length) die('Mach-O sizeofcmds invalid');
   const cmds = buf.subarray(MACH_HDR_SIZE_64, MACH_HDR_SIZE_64 + sizeofcmds);
 
+  const parts = [];
   let match = null;
   let off = 0;
   for (let i = 0; i < ncmds; i++) {
@@ -129,17 +142,24 @@ function findSectionMacho(buf) {
     if (cmdsize < 8 || off + cmdsize > sizeofcmds) die(`Mach-O LC ${i} cmdsize invalid: ${cmdsize}`);
     if (cmd === LC_SEGMENT_64) {
       const segname = cmds.toString('ascii', off + LC_SEGNAME_OFF, off + LC_SEGNAME_OFF + LC_SEGNAME_LEN).replace(/\0+$/, '');
-      if (segname === '__BUN') {
+      if (['__BUN', '__BUN_CODE', '__BUN_DATA'].includes(segname)) {
         const nsects = cmds.readUInt32LE(off + SEG64_NSECTS_OFF);
         if (SEG64_SECTS_OFF + nsects * SECT64_ENTRY_SIZE > cmdsize) die(`Mach-O LC_SEGMENT_64(__BUN) sections exceed cmdsize`);
         for (let j = 0; j < nsects; j++) {
           const s = off + SEG64_SECTS_OFF + j * SECT64_ENTRY_SIZE;
           const sectname = cmds.toString('ascii', s, s + LC_SEGNAME_LEN).replace(/\0+$/, '');
-          if (sectname === '__bun') {
+          const legacy = segname === '__BUN' && sectname === '__bun';
+          const code = segname === '__BUN_CODE';
+          if (legacy || sectname === (code ? '__bun_code' : '__bun_data')) {
             const rawSize   = readU64LE(cmds, s + SECT64_SIZE_OFF, '__bun size');
             const rawOffset = cmds.readUInt32LE(s + SECT64_OFFSET_OFF);
             if (rawOffset + rawSize > buf.length) die('__bun out of file bounds');
-            if (match) die('Mach-O has multiple __BUN,__bun sections');
+            if (match || (legacy && parts.length)) die('Mach-O has multiple __BUN,__bun sections');
+            if (!legacy) {
+              if (segname !== ['__BUN', '__BUN_CODE', '__BUN_DATA'][parts.length]) die('Invalid split Mach-O Bun segments');
+              parts.push({ kind: code ? 'code' : 'data', offset: rawOffset, size: rawSize, address: readU64LE(cmds, s + 32, 'section address') });
+              continue;
+            }
             match = { format: 'Mach-O', os: 'darwin', arch, rawOffset, rawSize };
           }
         }
@@ -147,6 +167,7 @@ function findSectionMacho(buf) {
     }
     off += cmdsize;
   }
+  if (parts.length) return splitPayload(parts, 'Mach-O', 'darwin', arch);
   if (!match) die('Mach-O has no __BUN,__bun section');
   return match;
 }
@@ -169,19 +190,25 @@ function findSectionPe(buf) {
   const optHdrSize = buf.readUInt16LE(peOff + PE_OPT_HDR_SIZE_OFF);
   const sectTable  = peOff + PE_COFF_HDR_SIZE + optHdrSize;
 
+  const parts = [];
   let match = null;
   for (let i = 0; i < numSect; i++) {
     const entry  = sectTable + i * PE_SECTION_ENTRY_SIZE;
     const rawNm  = buf.subarray(entry, entry + PE_SECT_NAME_LEN);
     const nul    = rawNm.indexOf(0);
     const name   = rawNm.subarray(0, nul === -1 ? rawNm.length : nul).toString('ascii');
-    if (name !== BUN_SECTION_NAME) continue;
-    if (match) die('PE has multiple .bun sections');
+    if (name !== BUN_SECTION_NAME && name !== '.bundata' && name !== '.buncode') continue;
+    if (match || (name === BUN_SECTION_NAME && parts.length)) die('PE has multiple .bun sections');
     const rawSize   = buf.readUInt32LE(entry + PE_SECT_RAW_SIZE_OFF);
     const rawOffset = buf.readUInt32LE(entry + PE_SECT_RAW_OFF_OFF);
     if (rawOffset + rawSize > buf.length) die('.bun out of file bounds');
+    if (name !== BUN_SECTION_NAME) {
+      parts.push({ kind: name === '.buncode' ? 'code' : 'data', offset: rawOffset, size: rawSize, address: buf.readUInt32LE(entry + 12) });
+      continue;
+    }
     match = { format: 'PE', os: 'win32', arch, rawOffset, rawSize };
   }
+  if (parts.length) return splitPayload(parts, 'PE', 'win32', arch);
   if (!match) die('PE has no .bun section');
   return match;
 }
