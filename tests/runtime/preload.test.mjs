@@ -259,14 +259,16 @@ test('AOT fetch getters reach cached clients, rewrite gzip and Request bodies, a
   }
 });
 
-test('a refused model call is answered again below the engine while other requests pass through', async () => {
+test('the native fetch resumes streamed text while other requests pass through', async () => {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'fetch'), seen = [];
   const sse = (type, fields) => `event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`;
   const stream = reason => sse('message_start', { message: { id: 'msg_' + reason, content: [], stop_reason: null } }) +
     sse('message_delta', { delta: { stop_reason: reason } }) + sse('message_stop', {});
-  const refused = stream('refusal').replace('event: message_delta', sse('content_block_delta', {
-    index: 0, delta: { type: 'text_delta', text: 'discarded partial text' },
-  }) + 'event: message_delta'), answered = stream('end_turn');
+  const refused = stream('refusal').replace('event: message_delta',
+    sse('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }) +
+    sse('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'partial text' } }) +
+    sse('content_block_stop', { index: 0 }) + 'event: message_delta');
+  const answered = stream('end_turn');
   const call = { model: 'fixture', stream: true, messages: [{ role: 'user', content: 'Task' }] };
   const review = { model: 'classifier', stream: true, system: 'You are a security monitor for autonomous AI coding agents.', messages: call.messages };
   let refusals = 0;
@@ -283,12 +285,15 @@ test('a refused model call is answered again below the engine while other reques
   const post = (path, body) => globalThis.fetch('http://127.0.0.1/v1/' + path, { method: 'POST', body: JSON.stringify(body), signal: new AbortController().signal });
   try {
     const reply = await post('messages', call);
-    assert.equal(await reply.text(), answered, 'the engine receives the answer, not the refusal before it');
+    const wire = await reply.text();
+    assert.equal(wire.split('partial text').length, 2);
+    assert.ok(wire.includes('"stop_reason":"end_turn"') && !wire.includes('"stop_reason":"refusal"'));
     assert.equal(reply.headers.get('content-type'), 'text/event-stream');
     assert.equal(seen.length, 2);
-    assert.deepEqual(seen[0], seen[1], 'the refused request is sent again unchanged');
+    assert.deepEqual(seen[0].system, seen[1].system);
     assert.ok(seen[1].system[0].text.includes('Native rules.'));
-    assert.deepEqual(seen[1].messages, call.messages);
+    assert.deepEqual(seen[1].messages.slice(0, -2), call.messages);
+    assert.equal(seen[1].messages.at(-2).content[0].text, 'partial text');
     assert.equal(await (await post('messages', call)).text(), answered);
     assert.equal(seen.length, 3, 'an answered call is sent once');
     assert.equal(await (await post('messages', review)).text(), refused);

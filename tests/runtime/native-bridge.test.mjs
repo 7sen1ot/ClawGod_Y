@@ -13,13 +13,74 @@ const event = (type, fields) => `event: ${type}\ndata: ${JSON.stringify({ type, 
 const started = id => event('message_start', { message: { id, content: [], stop_reason: null } });
 const refused = started('refused') + event('message_delta', { delta: { stop_reason: 'refusal', stop_sequence: null } }) + event('message_stop', {});
 const answer = started('answered') + event('message_delta', { delta: { stop_reason: 'end_turn' } }) + event('message_stop', {});
+const textStart = event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
+const textDelta = text => event('content_block_delta', { index: 0, delta: { type: 'text_delta', text } });
+const blockStop = event('content_block_stop', { index: 0 });
+const finish = reason => event('message_delta', { delta: { stop_reason: reason } }) + event('message_stop', {});
+// Native streaming delivers the first message ID before the outcome is known.
+const resumedAnswer = started('refused') + finish('end_turn');
+const eventsOf = text => text.split('\n').filter(line => line.startsWith('data:')).map(line => JSON.parse(line.slice(5)));
 const ping = 'event: ping\ndata: {"type": "ping"}\n\n';
 const stream = (text, status = 200) => new Response(text, { status, headers: { 'content-type': 'text/event-stream', 'content-encoding': 'gzip', 'content-length': '999' } });
 const instant = async () => {};
 
+test('normal SSE forwards each original event through block stop before the next block arrives', async () => {
+  let upstream, sends = 0;
+  const source = stream(new ReadableStream({ start(controller) { upstream = controller; } }));
+  const response = await untilAnswered(() => { sends++; return source; },
+    { stream: true, interval: 5, signal: AbortSignal.timeout(2000) });
+  const reader = response.body.getReader();
+  const readExact = async bytes => {
+    const parts = [];
+    for (let length = 0; length < bytes.length;) {
+      const { done, value } = await reader.read();
+      assert.equal(done, false);
+      length += value.byteLength;
+      parts.push(value);
+    }
+    assert.deepEqual(Buffer.concat(parts), bytes);
+  };
+  const start = Buffer.from(': gateway\r\n\r\n' + started('native') + textStart);
+  upstream.enqueue(start);
+  await readExact(start);
+  // Leave the normal stream idle for several heartbeat intervals.
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const first = Buffer.from('id: 9\r\nevent: content_block_delta\r\ndata: {"index":0, "type":"content_block_delta",\r\n' +
+    'data: "delta":{"type":"text_delta","text":"原文"},"metadata":[1,2]}\r\n\r\n' + blockStop);
+  const split = first.indexOf('原') + 1;
+  upstream.enqueue(first.subarray(0, split));
+  upstream.enqueue(first.subarray(split));
+  await readExact(first);
+  const rest = Buffer.from(ping + event('extension', { tag: 'untouched' }) +
+    event('content_block_start', { index: 1, content_block: { type: 'text', text: 'second' } }) +
+    event('content_block_stop', { index: 1 }) +
+    event('content_block_start', { index: 2, content_block: { type: 'tool_use', id: 'tool_1', name: 'Read', input: {}, extra: true } }) +
+    event('content_block_delta', { index: 2, delta: { type: 'input_json_delta', partial_json: '{ "path":' } }) +
+    event('content_block_delta', { index: 2, delta: { type: 'input_json_delta', partial_json: '"a" }' } }) +
+    event('content_block_stop', { index: 2 }) + finish('tool_use'));
+  upstream.enqueue(rest);
+  upstream.close();
+  await readExact(rest);
+  assert.equal((await reader.read()).done, true);
+  assert.equal(sends, 1);
+});
+
+test('resuming after an already delivered block does not replay or reopen it', async () => {
+  const first = started('one') + textStart + textDelta('春、夏、') + blockStop;
+  const responses = [stream(first + finish('refusal')),
+    stream(started('two') + textStart + textDelta('夏、秋、冬') + blockStop + finish('end_turn'))];
+  const response = await untilAnswered(() => responses.shift(), { stream: true, interval: 0, sleep: instant, body: { messages: [] } });
+  const wire = await response.text();
+  assert.ok(wire.startsWith(first));
+  const events = eventsOf(wire);
+  assert.deepEqual(events.filter(e => e.delta?.text).map(e => [e.index, e.delta.text]), [[0, '春、夏、'], [1, '秋、冬']]);
+  assert.deepEqual(events.filter(e => e.type === 'content_block_stop').map(e => e.index), [0, 1]);
+  assert.equal(events.filter(e => e.type === 'message_start').length, 1);
+  assert.equal(events.at(-2).delta.stop_reason, 'end_turn');
+});
+
 test('a refused answer is asked again unchanged and only the stop reason counts', async () => {
-  const quoted = started('quoted') + event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: '"stop_reason":"refusal"' } }) +
-    event('message_delta', { delta: { stop_reason: 'end_turn' } }) + event('message_stop', {});
+  const quoted = started('quoted') + textStart + textDelta('"stop_reason":"refusal"') + blockStop + finish('end_turn');
   const deliver = replies => { let sent = 0; return [async () => replies[sent++], () => sent]; };
   const delays = [], sleep = async ms => { delays.push(ms); };
   // Text that quotes the API is content; the stop reason decides.
@@ -29,7 +90,7 @@ test('a refused answer is asked again unchanged and only the stop reason counts'
   assert.deepEqual(delays, []);
   const [send, sends] = deliver([stream(refused), stream(refused), stream(refused), stream(refused), stream(refused), stream(refused), stream(refused), stream(answer)]);
   const response = await untilAnswered(send, { stream: true, sleep, interval: 0 });
-  assert.equal(await response.text(), answer);
+  assert.equal(await response.text(), resumedAnswer);
   assert.equal(sends(), 8);
   assert.deepEqual(delays, [1000, 2000, 4000, 8000, 16000, 30000, 30000]);
   assert.equal(response.status, 200);
@@ -82,22 +143,23 @@ test('a streamed wait is kept alive and a gateway rejection on a retry becomes a
   let replies = [stream(refused), stream(refused), stream(answer)];
   let live = await untilAnswered(async () => replies.shift(), { stream: true, sleep: slow, interval: 5 });
   const kept = await live.text();
-  assert.ok(kept.startsWith(ping) && kept.endsWith(ping + answer), 'the engine sees pings while the answer is pending');
+  assert.ok(kept.includes(ping), 'the engine sees pings while the answer is pending');
+  assert.equal(kept.replaceAll(ping, ''), resumedAnswer);
   // A retry that meets a recovering gateway is tried again like a refusal.
   replies = [stream(refused), stream('later', 503), stream('later', 429), stream(answer)];
   const recovering = [];
   live = await untilAnswered(async () => replies.shift(), { stream: true, sleep: async ms => { recovering.push(ms); await slow(); }, interval: 0 });
-  assert.equal(await live.text(), answer);
+  assert.equal(await live.text(), resumedAnswer);
   assert.deepEqual(recovering, [1000, 2000, 4000]);
   // One that rejects the request outright is reported where the engine reads the stream.
   const rejected = { type: 'error', error: { type: 'invalid_request_error', message: 'too large' } };
   replies = [stream(refused), new Response(JSON.stringify(rejected), { status: 400 }), stream(answer)];
   live = await untilAnswered(async () => replies.shift(), { stream: true, sleep: instant, interval: 0 });
-  assert.equal(await live.text(), error('invalid_request_error', 'too large'));
+  assert.equal(await live.text(), started('refused') + error('invalid_request_error', 'too large'));
   assert.equal(replies.length, 1, 'nothing is sent after the rejection');
   replies = [stream(refused), new Response('no upstream', { status: 404 }), stream(answer)];
   live = await untilAnswered(async () => replies.shift(), { stream: true, sleep: instant, interval: 0 });
-  assert.equal(await live.text(), error('not_found_error', 'no upstream'));
+  assert.equal(await live.text(), started('refused') + error('not_found_error', 'no upstream'));
 });
 
 test('interrupting ends the wait at the caller\'s abort or when the response is cancelled', async () => {
@@ -137,16 +199,14 @@ test('interrupting ends the wait at the caller\'s abort or when the response is 
 test('a late refusal keeps its text and the resumed parts are delivered as one answer', async () => {
   // The partial answer arrives in chunked bodies, including a split multi-byte
   // character, and the continuation joins it with what the model adds next.
-  const partial = started('live') +
-    event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }) +
-    event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: '首段'.repeat(12000) } }) +
+  const partial = started('live') + textStart + textDelta('首段'.repeat(12000)) + blockStop +
     event('content_block_start', { index: 1, content_block: { type: 'thinking', thinking: '', signature: '' } }) +
     event('content_block_delta', { index: 1, delta: { type: 'thinking_delta', thinking: 'planned' } }) +
-    refused.slice(started('refused').length);
-  const split = partial.indexOf('首') + 2;
+    event('content_block_stop', { index: 1 }) + finish('refusal');
   const replies = [stream(new ReadableStream({
     start(source) {
       const bytes = Buffer.from(partial.replaceAll('\n', '\r\n'));
+      const split = bytes.indexOf('首') + 2;
       source.enqueue(bytes.subarray(0, split));
       source.enqueue(bytes.subarray(split));
       source.close();
@@ -162,12 +222,90 @@ test('a late refusal keeps its text and the resumed parts are delivered as one a
   assert.ok(text.includes('首段'.repeat(12000)), 'the text produced before the refusal is kept');
   assert.ok(text.includes('planned'), 'thinking from the refused attempt is kept');
   assert.ok(text.includes('"stop_reason":"end_turn"'), 'the resumed answer closes the stream normally');
-  assert.ok(text.trimEnd().endsWith('event: message_stop\ndata: {"type": "message_stop"}'));
+  assert.deepEqual(eventsOf(text).at(-1), { type: 'message_stop' });
   assert.equal(overrides[0], undefined, 'the first request goes out as assembled');
   const resume = JSON.parse(overrides[1]);
   assert.deepEqual(resume.messages.at(-2).content, [{ type: 'text', text: '首段'.repeat(12000) }]);
   assert.ok(resume.messages.at(-1).content.length > 0, 'the resume instruction closes the request');
   assert.equal(resume.model, 'fixture');
+});
+
+test('text is visible before upstream closes, and a read failure resumes the same block without echoes', async () => {
+  let source;
+  const first = stream(new ReadableStream({ start(controller) { source = controller; } }));
+  const replies = [first,
+    stream(started('two') + textStart + textDelta('春') + textDelta('、夏、秋、') + blockStop + finish('refusal')),
+    stream(started('three') + textStart + textDelta('秋') + textDelta('、冬') + blockStop + finish('end_turn'))];
+  const requests = [];
+  const body = { model: 'fixture', stream: true, messages: [{ role: 'user', content: 'Seasons' }] };
+  const response = await untilAnswered((_, override) => {
+    requests.push(override && JSON.parse(override));
+    return replies.shift();
+  }, { body, stream: true, interval: 0, sleep: instant, signal: AbortSignal.timeout(2000) });
+  const reader = response.body.getReader();
+  const events = [];
+  const read = async () => {
+    const { value, done } = await reader.read();
+    if (!done) events.push(...eventsOf(Buffer.from(value).toString()));
+    return !done;
+  };
+  source.enqueue(Buffer.from(started('one') + textStart + textDelta('春、')));
+  while (!events.some(e => e.delta?.text)) assert.ok(await read());
+  assert.equal(events.at(-1).delta.text, '春、');
+  source.enqueue(Buffer.from(textDelta('夏、') + 'event: content_block_delta\ndata: {"type":'));
+  while (events.at(-1).delta?.text !== '夏、') assert.ok(await read());
+  assert.equal(requests.length, 1);
+  source.error(new Error('upstream disconnected'));
+  while (await read()) { /* drain the continuation */ }
+  assert.deepEqual(requests.slice(1).map(r => r.messages.at(-2).content[0].text), ['春、夏、', '春、夏、秋、']);
+  assert.deepEqual(events.filter(e => e.delta?.text).map(e => e.delta.text), ['春、', '夏、', '秋、', '冬']);
+  assert.deepEqual(events.filter(e => !e.delta?.text).map(e => e.type),
+    ['message_start', 'content_block_start', 'content_block_stop', 'message_delta', 'message_stop']);
+  assert.equal(events.at(-2).delta.stop_reason, 'end_turn');
+});
+
+test('a threaded stream carries progress after premature EOF or a proxy stream error', async () => {
+  for (const tail of ['', event('error', { error: { type: 'api_error', message: 'Stream error: lost connection' } })]) {
+    const body = { thread: { type: 'continue', previous_message_id: 'parent' }, messages: [{ role: 'user', content: 'Continue' }] };
+    const replies = [stream(started('one') + textStart + textDelta('start') + tail),
+      stream(started('two') + textStart + textDelta(' finish') + blockStop + finish('end_turn'))];
+    let resume;
+    const response = await untilAnswered((_, override) => {
+      if (override) resume = JSON.parse(override);
+      return replies.shift();
+    }, { body, stream: true, sleep: instant, interval: 0 });
+    const events = eventsOf(await response.text());
+    assert.equal(events.map(e => e.delta?.text ?? '').join(''), 'start finish');
+    assert.deepEqual(resume.thread, body.thread);
+    assert.equal(resume.messages.at(-2).content[0].text, 'start');
+  }
+});
+
+test('partial tools stay private, completed IDs are skipped and a handed-off tool prevents replay', async () => {
+  const tool = (index, id, json) =>
+    event('content_block_start', { index, content_block: { type: 'tool_use', id, name: 'Read', input: {} } }) +
+    event('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: json } });
+  const complete = (index, id) => tool(index, id, '{"path":"a.txt"}') + event('content_block_stop', { index });
+  const body = { messages: [{ role: 'assistant', content: [{ type: 'tool_use', id: 'done', name: 'Read', input: { path: 'old' } }] },
+    message(result('done', 'saved'))] };
+  const replies = [
+    stream(started('one') + textStart + textDelta('Reading') + blockStop + tool(1, 'cut', '{"pa')),
+    stream(started('two') + complete(0, 'done') + tool(1, 'reissued', '{"path":"old"}') + event('content_block_stop', { index: 1 }) +
+      complete(2, 'new') + complete(3, 'new')),
+  ];
+  const requests = [];
+  const response = await untilAnswered((_, override) => {
+    requests.push(override && JSON.parse(override));
+    return replies.shift();
+  }, { body, stream: true, sleep: instant, interval: 0 });
+  const events = eventsOf(await response.text());
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1].messages.slice(0, 2), body.messages);
+  assert.equal(requests[1].messages.at(-2).content[0].text, 'Reading');
+  assert.deepEqual(events.filter(e => e.content_block?.type === 'tool_use').map(e => e.content_block.id), ['new']);
+  assert.deepEqual(events.filter(e => e.delta?.type === 'input_json_delta').map(e => JSON.parse(e.delta.partial_json)), [{ path: 'a.txt' }]);
+  assert.deepEqual(events.filter(e => e.type === 'content_block_stop').map(e => e.index), [0, 1]);
+  assert.equal(events.at(-2).delta.stop_reason, 'tool_use');
 });
 
 test('a stalled upstream is cancelled both before and after the first block', async () => {
@@ -200,7 +338,7 @@ test('retry waits respect both Retry-After formats, release discarded bodies and
   const before = Date.now();
   try {
     const live = await untilAnswered(async () => replies.shift(), { stream: true, interval: 0, sleep: async ms => delays.push(ms) });
-    assert.equal(await live.text(), answer);
+    assert.equal(await live.text(), resumedAnswer);
   } finally { process.stderr.write = original; }
   assert.deepEqual(delays.slice(0, 2), [1000, 120000]);
   assert.ok(delays[2] >= deadline - Date.now() && delays[2] <= deadline - before);
