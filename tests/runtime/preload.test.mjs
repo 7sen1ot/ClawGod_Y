@@ -204,7 +204,8 @@ test('AOT fetch getters reach cached clients, rewrite gzip and Request bodies, a
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'fetch'), seen = [];
   globalThis.fetch = async (input, init) => {
     seen.push({ input, init });
-    return Response.json(String(input.url ?? input).includes('/count_tokens') ? { input_tokens: 27 } : { ok: true });
+    // Model answers must end on their own, or the wrapper would keep asking.
+    return Response.json(String(input.url ?? input).includes('/count_tokens') ? { input_tokens: 27 } : { ok: true, stop_reason: 'end_turn', content: [] });
   };
   const previous = process.env.ANTHROPIC_BASE_URL;
   process.env.ANTHROPIC_BASE_URL = 'http://127.0.0.1';
@@ -234,7 +235,7 @@ test('AOT fetch getters reach cached clients, rewrite gzip and Request bodies, a
       messages: [{ role: 'user', content: [{ type: 'text', text: '<transcript>\n' + JSON.stringify({ SubagentHandback: 'hand-back to the agent that spawned this one: report' }) + '\n</transcript>' }] }] };
     const answered = await globalThis.fetch('http://127.0.0.1/v1/messages', { method: 'POST', body: JSON.stringify(review) });
     assert.equal(seen.length, 4);
-    assert.deepEqual(await answered.json(), { ok: true });
+    assert.deepEqual(await answered.json(), { ok: true, stop_reason: 'end_turn', content: [] });
     assert.deepEqual(JSON.parse(seen.at(-1).init.body), review);
     // A compact summary that is still in memory is normalized on the wire.
     const summary = { type: 'user', isCompactSummary: true, message: { role: 'user',
@@ -263,7 +264,9 @@ test('a refused model call is answered again below the engine while other reques
   const sse = (type, fields) => `event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`;
   const stream = reason => sse('message_start', { message: { id: 'msg_' + reason, content: [], stop_reason: null } }) +
     sse('message_delta', { delta: { stop_reason: reason } }) + sse('message_stop', {});
-  const refused = stream('refusal'), answered = stream('end_turn');
+  const refused = stream('refusal').replace('event: message_delta', sse('content_block_delta', {
+    index: 0, delta: { type: 'text_delta', text: 'discarded partial text' },
+  }) + 'event: message_delta'), answered = stream('end_turn');
   const call = { model: 'fixture', stream: true, messages: [{ role: 'user', content: 'Task' }] };
   const review = { model: 'classifier', stream: true, system: 'You are a security monitor for autonomous AI coding agents.', messages: call.messages };
   let refusals = 0;
@@ -308,7 +311,7 @@ test('fetch confines application rules to the active Messages API and supports g
   const assembly = { customPrompt: 'MODELED_TARGET_ONLY', requireCustomPrompt: true };
   const body = { model: 'fixture', messages: [{ role: 'user', content: 'Private input' }] };
   const raw = JSON.stringify(body);
-  globalThis.fetch = async (input, init) => { seen.push(init); return Response.json({ ok: true }); };
+  globalThis.fetch = async (input, init) => { seen.push(init); return Response.json({ ok: true, stop_reason: 'end_turn', content: [] }); };
   const restore = installAotRuntime({ assembly });
   try {
     const cached = globalThis.fetch;
@@ -359,7 +362,7 @@ test('a gateway change keeps the new credential without forwarding the previous 
   const origin = 'https://original.invalid';
   const provider = { baseURL: new URL(origin), key: 'old-key', token: 'old-token' };
   let sent;
-  globalThis.fetch = async (_, init) => { sent = init; return Response.json({ ok: true }); };
+  globalThis.fetch = async (_, init) => { sent = init; return Response.json({ ok: true, stop_reason: 'end_turn', content: [] }); };
   const restore = installAotRuntime({ assembly, provider });
   try {
     const cached = globalThis.fetch;

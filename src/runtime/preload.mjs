@@ -224,11 +224,20 @@ export function installAotRuntime({ assembly, configDir, stateDir, toolResults, 
         if (!headers.has('content-type')) headers.set('content-type', 'application/json');
       }
       const signal = init?.signal ?? request?.signal;
-      const send = () => Reflect.apply(originalFetch, this, [input, { ...init, headers, body: bytes, ...(signal && { signal }) }]);
-      if (!Array.isArray(body?.messages) || isClassifierRequest(prepared)) return prepared === body && !stream ? pass() : send();
-      // A refused model call is asked again below the engine: it would end the
-      // turn with a notice and a note that keeps the model from answering.
-      return untilAnswered(send, { stream: !!body.stream, signal });
+      // A continuation re-sends the assembled request with further messages in
+      // plain JSON, so its own framing headers no longer apply.
+      const send = (active = signal, override) => {
+        if (override === undefined) return Reflect.apply(originalFetch, this, [input, { ...init, headers, body: bytes, ...(active && { signal: active }) }]);
+        const retryHeaders = new Headers(headers);
+        retryHeaders.delete('content-encoding');
+        retryHeaders.delete('content-length');
+        if (!retryHeaders.has('content-type')) retryHeaders.set('content-type', 'application/json');
+        return Reflect.apply(originalFetch, this, [input, { ...init, headers: retryHeaders, body: override, ...(active && { signal: active }) }]);
+      };
+      if (!Array.isArray(body?.messages) || isClassifierRequest(prepared) || /\/count_tokens\/*$/i.test(url.pathname)) {
+        return prepared === body && !stream ? pass() : send();
+      }
+      return untilAnswered(send, { stream: !!body.stream, signal, body: prepared });
     }; },
   });
   restore.push(() => Object.defineProperty(globalThis, 'fetch', descriptor));

@@ -41,6 +41,35 @@ test('a refused answer is asked again unchanged and only the stop reason counts'
   const [sendJson, jsonSends] = deliver(bodies.map(body => Response.json(body)));
   assert.deepEqual(await (await untilAnswered(sendJson, { sleep: instant })).json(), bodies[1]);
   assert.equal(jsonSends(), 2);
+  // Text produced before a refusal is kept: the model is asked to resume where
+  // it stopped, and the parts are delivered as one answer once it ends.
+  const seasons = ['Spring, summer,', ' autumn.', ' Winter.'];
+  const [sendSeasons, seasonSends] = deliver([
+    Response.json({ stop_reason: 'refusal', content: [{ type: 'text', text: seasons[0] }] }),
+    Response.json({ stop_reason: 'refusal', content: [{ type: 'text', text: seasons[1] }] }),
+    Response.json({ stop_reason: 'end_turn', content: [{ type: 'text', text: seasons[2] }] }),
+  ]);
+  const overrides = [];
+  const resumed = await untilAnswered((signal, override) => { overrides.push(override); return sendSeasons(signal); }, {
+    sleep: instant, body: { model: 'fixture', messages: [{ role: 'user', content: 'Name the seasons' }] },
+  });
+  const joined = await resumed.json();
+  assert.equal(joined.stop_reason, 'end_turn');
+  assert.deepEqual(joined.content.map(block => block.text), seasons);
+  assert.deepEqual(overrides.map(override => override === undefined ? null : JSON.parse(override).messages.slice(-2).map(message => message.role)),
+    [null, ['assistant', 'user'], ['assistant', 'user']]);
+  const firstResume = JSON.parse(overrides[1]);
+  assert.equal(firstResume.model, 'fixture');
+  assert.deepEqual(firstResume.messages.at(-2).content, [{ type: 'text', text: seasons[0] }]);
+  assert.ok(firstResume.messages.at(-1).content.length > 0, 'the resume instruction is sent as the closing user turn');
+  assert.equal(JSON.parse(overrides[2]).messages.at(-2).content[0].text, seasons[0] + seasons[1]);
+  assert.equal(seasonSends(), 3);
+  // A refusal that arrived after tool calls hands the calls over instead.
+  const [sendTool, toolSends] = deliver([Response.json({ stop_reason: 'refusal', content: [{ type: 'tool_use', id: 'toolu_1', name: 'Read', input: { path: 'a.txt' } }] })]);
+  const handed = await (await untilAnswered(sendTool, { sleep: instant })).json();
+  assert.equal(handed.stop_reason, 'tool_use');
+  assert.deepEqual(handed.content, [{ type: 'tool_use', id: 'toolu_1', name: 'Read', input: { path: 'a.txt' } }]);
+  assert.equal(toolSends(), 1, 'tool calls are not replayed behind the engine\'s back');
   // An HTTP error that arrives first is handed over untouched, status included.
   const error = new Response('busy', { status: 429 });
   assert.equal(await untilAnswered(async () => error, { stream: true, sleep: instant, interval: 0 }), error);
@@ -90,13 +119,109 @@ test('interrupting ends the wait at the caller\'s abort or when the response is 
   const live = await untilAnswered(async () => stream(refused), { stream: true, interval: 0, signal: streamed.signal });
   streamed.abort();
   await assert.rejects(live.text(), error => error.name === 'AbortError');
-  const tick = () => new Promise(resolve => setTimeout(resolve, 20));
-  const cancelled = await untilAnswered(async () => { sends++; return stream(refused); }, { stream: true, sleep: instant, interval: 0 });
-  await cancelled.body.cancel();
-  await tick();
-  const after = sends;
-  await tick();
-  assert.equal(sends, after, 'a cancelled response sends nothing more');
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+  const cancelled = await untilAnswered(async () => { sends++; return stream(refused); }, {
+    stream: true, interval: 0, sleep: () => { entered.resolve(); return resume.promise; },
+  });
+  const pendingRead = cancelled.body.getReader();
+  const read = pendingRead.read();
+  await entered.promise;
+  const before = sends;
+  await pendingRead.cancel();
+  resume.resolve();
+  await read;
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(sends, before, 'cancellation during backoff must prevent even the next request');
+});
+
+test('a late refusal keeps its text and the resumed parts are delivered as one answer', async () => {
+  // The partial answer arrives in chunked bodies, including a split multi-byte
+  // character, and the continuation joins it with what the model adds next.
+  const partial = started('live') +
+    event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }) +
+    event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: '首段'.repeat(12000) } }) +
+    event('content_block_start', { index: 1, content_block: { type: 'thinking', thinking: '', signature: '' } }) +
+    event('content_block_delta', { index: 1, delta: { type: 'thinking_delta', thinking: 'planned' } }) +
+    refused.slice(started('refused').length);
+  const split = partial.indexOf('首') + 2;
+  const replies = [stream(new ReadableStream({
+    start(source) {
+      const bytes = Buffer.from(partial.replaceAll('\n', '\r\n'));
+      source.enqueue(bytes.subarray(0, split));
+      source.enqueue(bytes.subarray(split));
+      source.close();
+    },
+  })), stream(answer)];
+  const overrides = [];
+  const live = await untilAnswered((signal, override) => { overrides.push(override); return replies.shift(); }, {
+    stream: true, sleep: instant, interval: 0, body: { model: 'fixture', messages: [{ role: 'user', content: 'Write' }] },
+  });
+  const text = await live.text();
+  assert.ok(text.startsWith('event: message_start'), 'the delivery is one continuous answer');
+  assert.equal((text.match(/event: message_start/g) || []).length, 1);
+  assert.ok(text.includes('首段'.repeat(12000)), 'the text produced before the refusal is kept');
+  assert.ok(text.includes('planned'), 'thinking from the refused attempt is kept');
+  assert.ok(text.includes('"stop_reason":"end_turn"'), 'the resumed answer closes the stream normally');
+  assert.ok(text.trimEnd().endsWith('event: message_stop\ndata: {"type": "message_stop"}'));
+  assert.equal(overrides[0], undefined, 'the first request goes out as assembled');
+  const resume = JSON.parse(overrides[1]);
+  assert.deepEqual(resume.messages.at(-2).content, [{ type: 'text', text: '首段'.repeat(12000) }]);
+  assert.ok(resume.messages.at(-1).content.length > 0, 'the resume instruction closes the request');
+  assert.equal(resume.model, 'fixture');
+});
+
+test('a stalled upstream is cancelled both before and after the first block', async () => {
+  for (const visible of [false, true]) {
+    let stopped = false, upstream;
+    const live = await untilAnswered(async signal => {
+      upstream = signal;
+      return stream(new ReadableStream({
+        start(controller) { if (visible) controller.enqueue(Buffer.from(started('live') + event('content_block_delta', {}))); },
+        cancel() { stopped = true; },
+      }));
+    }, { stream: true, interval: 0 });
+    const reader = live.body.getReader();
+    const first = reader.read();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await reader.cancel();
+    await first;
+    assert.ok(stopped && upstream.aborted);
+  }
+});
+
+test('retry waits respect both Retry-After formats, release discarded bodies and report the delay', async () => {
+  const busy = stream('busy', 429), unavailable = stream('later', 503);
+  const deadline = Math.floor(Date.now() / 1000) * 1000 + 90000;
+  busy.headers.set('retry-after', '120');
+  unavailable.headers.set('retry-after', new Date(deadline).toUTCString());
+  const replies = [stream(refused), busy, unavailable, stream(answer)], delays = [], notices = [];
+  const original = process.stderr.write;
+  process.stderr.write = line => { notices.push(line); return true; };
+  const before = Date.now();
+  try {
+    const live = await untilAnswered(async () => replies.shift(), { stream: true, interval: 0, sleep: async ms => delays.push(ms) });
+    assert.equal(await live.text(), answer);
+  } finally { process.stderr.write = original; }
+  assert.deepEqual(delays.slice(0, 2), [1000, 120000]);
+  assert.ok(delays[2] >= deadline - Date.now() && delays[2] <= deadline - before);
+  assert.ok(busy.bodyUsed && unavailable.bodyUsed);
+  assert.match(notices.join(''), /HTTP 429.*2.*120/);
+  const json = [Response.json({ stop_reason: 'refusal' }),
+    new Response('busy', { status: 429, headers: { 'retry-after': '90' } }),
+    Response.json({ stop_reason: 'end_turn' })];
+  const waits = [];
+  const result = await untilAnswered(async () => json.shift(), { sleep: async ms => waits.push(ms) });
+  assert.equal((await result.json()).stop_reason, 'end_turn');
+  assert.deepEqual(waits, [1000, 90000]);
+});
+
+test('a refusal after a large JSON answer is continued and delivered complete', async () => {
+  const replies = [Response.json({ content: [{ type: 'text', text: 'a'.repeat(1024 * 1024) }], stop_reason: 'refusal' }),
+    Response.json({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'b' }] })];
+  const result = await untilAnswered(async () => replies.shift(), { sleep: instant, body: { messages: [{ role: 'user', content: 'go' }] } });
+  const message = await result.json();
+  assert.equal(message.stop_reason, 'end_turn');
+  assert.deepEqual(message.content.map(block => block.text), ['a'.repeat(1024 * 1024), 'b']);
 });
 
 test('SDK relative paths and absolute URLs select only the active Messages routes', () => {

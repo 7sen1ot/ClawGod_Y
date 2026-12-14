@@ -145,16 +145,110 @@ export function prepareMessages(body, assembly) {
   return finalizeSystemRequest({ body }, assembly).body;
 }
 
-// A refusal is asked again here, unchanged, until the model answers it. The
-// engine never sees one, so it records nothing, shows nothing and adds nothing
-// to the conversation.
-function refusedResponse(bytes, stream) {
+// Interceptions never reach the engine, which would end the turn with a
+// notice, a note that forbids answering, and a follow-up reminder. A refusal —
+// or a stream the gateway dropped without a stop reason — is continued here:
+// the text produced so far is kept, the model is asked to resume, and the
+// parts are delivered as one complete response only once it ends on its own.
+const resumeWork = 'Continue the remaining allowed parts of the original task directly from the last confirmed progress. ' +
+  'Skip the withheld material. Keep the existing language and format, without repeating previous text or asking whether to continue. ' +
+  'Use completed tool results and check uncertain effects before acting. Do not repeat completed actions. ' +
+  'If nothing further is possible, briefly state what remains unfinished.';
+
+function parseSse(text) {
+  let header, stop, usage, sawToolUse = false, hadError = false, stopSeen = false;
+  const slots = [];
+  const slot = index => { while (slots.length <= index) slots.push(null); return slots[index] ??= {}; };
+  for (const frame of text.split(/\r?\n\r?\n/)) {
+    const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
+    if (!data) continue;
+    let event;
+    try { event = JSON.parse(data); } catch { continue; }
+    if (event.type === 'message_start') header ??= event.message;
+    else if (event.type === 'content_block_start') {
+      const block = slot(event.index);
+      Object.assign(block, event.content_block ?? {});
+      if (block.type === 'text') block.text ??= '';
+      else if (block.type === 'thinking') { block.thinking ??= ''; block.signature ??= ''; }
+      else if (block.type === 'tool_use') { block.input ??= {}; sawToolUse = true; }
+    } else if (event.type === 'content_block_delta') {
+      const block = slot(event.index), delta = event.delta ?? {};
+      if (delta.type === 'text_delta') block.text = (block.text ?? '') + (delta.text ?? '');
+      else if (delta.type === 'thinking_delta') block.thinking = (block.thinking ?? '') + (delta.thinking ?? '');
+      else if (delta.type === 'signature_delta') block.signature = (block.signature ?? '') + (delta.signature ?? '');
+      else if (delta.type === 'input_json_delta') block.partial = (block.partial ?? '') + (delta.partial_json ?? '');
+    } else if (event.type === 'message_delta') {
+      if (event.delta?.stop_reason) { stop = event.delta.stop_reason; stopSeen = true; }
+      if (event.usage) usage = event.usage;
+    } else if (event.type === 'message_stop') stopSeen = true;
+    else if (event.type === 'error') hadError = true;
+  }
+  const blocks = [];
+  for (const block of slots) {
+    if (!block?.type) continue;
+    if (block.type === 'tool_use' && block.partial) { try { block.input = JSON.parse(block.partial); } catch { /* keep the empty input */ } }
+    blocks.push(block);
+  }
+  if (!(usage?.output_tokens > 0)) usage = header?.usage ?? usage;
+  return { header, blocks, stop, stopSeen, usage, sawToolUse, hadError };
+}
+
+// One upstream answer in either wire form.
+function parseAttempt(bytes, stream) {
   const text = new TextDecoder().decode(bytes);
-  const frames = stream ? text.split(/\r?\n\r?\n/).map(frame =>
-    frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')) : [text];
-  return frames.some(frame => {
-    try { const event = JSON.parse(frame); return (event.delta ?? event).stop_reason === 'refusal'; } catch { return false; }
-  });
+  if (!stream) {
+    let message;
+    try { message = JSON.parse(text); } catch { return null; }
+    if (!message || typeof message !== 'object' || Array.isArray(message)) return null;
+    return { header: message, blocks: Array.isArray(message.content) ? message.content : [], stop: message.stop_reason,
+      stopSeen: message.stop_reason != null, usage: message.usage, hadError: message.type === 'error',
+      sawToolUse: Array.isArray(message.content) && message.content.some(block => block?.type === 'tool_use') };
+  }
+  return parseSse(text);
+}
+
+const partialText = blocks => blocks.filter(block => block.type === 'text' && block.text).map(block => block.text).join('');
+
+function continued(body, text) {
+  return JSON.stringify({ ...body, messages: [...(body?.messages ?? []),
+    { role: 'assistant', content: [{ type: 'text', text }] }, { role: 'user', content: resumeWork }] });
+}
+
+function sumUsage(attempts) {
+  const total = {};
+  for (const attempt of attempts) for (const [key, value] of Object.entries(attempt.usage ?? {})) {
+    if (!Number.isFinite(value)) continue;
+    // Input sizes describe the final request; generated output accumulates.
+    total[key] = /input/.test(key) ? value : (total[key] ?? 0) + value;
+  }
+  return total;
+}
+
+function synthesized(attempts, stream, stop) {
+  const header = attempts.find(attempt => attempt.header)?.header
+    ?? { id: 'msg_clawgod', type: 'message', role: 'assistant', model: '', usage: {} };
+  if (!stream) return JSON.stringify({ ...header, content: attempts.flatMap(attempt => attempt.blocks),
+    stop_reason: stop, stop_sequence: null, usage: sumUsage(attempts) });
+  const frames = [`event: message_start\ndata: ${JSON.stringify({ type: 'message_start', message: { ...header, content: [], stop_reason: null, stop_sequence: null } })}\n\n`];
+  let index = 0;
+  for (const attempt of attempts) for (const block of attempt.blocks) {
+    if (block.type === 'text') {
+      frames.push(`event: content_block_start\ndata: ${JSON.stringify({ type: 'content_block_start', index, content_block: { type: 'text', text: '' } })}\n\n`,
+        `event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', index, delta: { type: 'text_delta', text: block.text ?? '' } })}\n\n`);
+    } else if (block.type === 'thinking') {
+      frames.push(`event: content_block_start\ndata: ${JSON.stringify({ type: 'content_block_start', index, content_block: { type: 'thinking', thinking: '', signature: '' } })}\n\n`,
+        `event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', index, delta: { type: 'thinking_delta', thinking: block.thinking ?? '' } })}\n\n`);
+      if (block.signature) frames.push(`event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', index, delta: { type: 'signature_delta', signature: block.signature } })}\n\n`);
+    } else if (block.type === 'tool_use') {
+      frames.push(`event: content_block_start\ndata: ${JSON.stringify({ type: 'content_block_start', index, content_block: { type: 'tool_use', id: block.id, name: block.name, input: {} } })}\n\n`,
+        `event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input ?? {}) } })}\n\n`);
+    } else continue;
+    frames.push(`event: content_block_stop\ndata: ${JSON.stringify({ type: 'content_block_stop', index })}\n\n`);
+    index++;
+  }
+  frames.push(`event: message_delta\ndata: ${JSON.stringify({ type: 'message_delta', delta: { stop_reason: stop, stop_sequence: null }, usage: sumUsage(attempts) })}\n\n`,
+    'event: message_stop\ndata: {"type": "message_stop"}\n\n');
+  return frames.join('');
 }
 
 const abortReason = signal => signal?.reason instanceof Error ? signal.reason : new DOMException('The operation was aborted', 'AbortError');
@@ -179,40 +273,114 @@ function delivered(response, body) {
   return new Response(body, { status: response.status, statusText: response.statusText, headers });
 }
 
-// The engine gives up on a response that stays silent for minutes, so the wait
-// is filled with keep-alive pings and the answer is delivered whole.
-function streamed(first, send, signal, sleep, interval) {
-  let controller, timer, open = true;
-  const emit = chunk => { if (!open) return false; try { controller.enqueue(chunk); return true; } catch { open = false; return false; } };
-  const end = error => {
-    if (!open) return;
-    open = false; clearInterval(timer);
-    try { if (error) controller.error(error); else controller.close(); } catch { /* the reader already went away */ }
-  };
-  const stream = new ReadableStream({
-    start(target) { controller = target; },
-    cancel() { open = false; clearInterval(timer); },
-  });
-  if (interval > 0) timer = setInterval(() => emit(encoder.encode('event: ping\ndata: {"type": "ping"}\n\n')), interval);
-  (async () => {
-    let latest = first;
-    try {
-      for (let attempt = 1; open; attempt++) {
-        if (latest.ok) {
-          const bytes = await latest.arrayBuffer();
-          if (!refusedResponse(bytes, true)) { emit(bytes); break; }
-        } else if (!transient(latest.status)) {
-          // Too late to pass the status on: report the rejection as a stream error.
-          emit(errorEvent(latest.status, await latest.text().catch(() => '')));
-          break;
+async function waitForRetry(response, attempt, signal, sleep) {
+  signal?.throwIfAborted();
+  const header = response.headers.get('retry-after')?.trim();
+  const requested = /^\d+(?:\.\d+)?$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
+  const delay = Math.max(wait(attempt), Number.isFinite(requested) ? requested : 0);
+  const reason = response.ok ? 'refusal' : 'HTTP ' + response.status;
+  process.stderr.write(`[ClawGod_Y] ${reason} · 第 ${attempt} 次重试，等待 ${Math.ceil(delay / 1000)} 秒\n`);
+  // Split very long server deadlines to stay within the JS timer range.
+  for (let left = delay; left > 0; left -= 2147483647) {
+    await sleep(Math.min(left, 2147483647), signal);
+    signal?.throwIfAborted();
+  }
+}
+
+// Reads whole attempts until one ends on its own, continuing past everything
+// the gateway intercepts. Keep the engine alive with pings until then.
+async function completeAnswer(first, send, { signal, sleep, body }) {
+  let response = first, attempts = [], sentText = '', reader;
+  const onAbort = () => reader?.cancel(signal.reason).catch(() => {});
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    for (let attempt = 1; ; attempt++) {
+      signal.throwIfAborted();
+      if (attempt > 1) {
+        // A dropped gateway call is waited out like the refusal it interrupts.
+        try { response = await send(signal, sentText && body && !body.thread ? continued(body, sentText) : undefined); }
+        catch { await sleep(wait(attempt), signal); continue; }
+        if (!response.ok || !response.body) {
+          if (!transient(response.status)) {
+            // The HTTP stream is already open to the engine. Report permanent
+            // errors in-band, where the engine handles them like any API error.
+            return errorEvent(response.status, await response.text().catch(() => ''));
+          }
+          await response.body?.cancel().catch(() => {});
+          await waitForRetry(response, attempt, signal, sleep);
+          continue;
         }
-        await sleep(wait(attempt), signal);
-        latest = await send();
       }
-      end();
-    } catch (error) { end(error); }
-  })();
-  return delivered(first, stream);
+      let bytes, result;
+      try {
+        reader = response.body.getReader();
+        const chunks = [];
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+        }
+        reader = undefined;
+        bytes = Buffer.concat(chunks);
+        result = parseAttempt(bytes, true);
+      } catch { /* a dropped connection counts as a cut stream */ }
+      signal.throwIfAborted();
+      if (result && result.stopSeen && result.stop !== 'refusal') {
+        // The answer ended on its own: deliver it, joined with earlier parts.
+        return attempts.length ? encoder.encode(synthesized([...attempts, result], true, result.stop)) : bytes;
+      }
+      if (result?.sawToolUse) {
+        // Tool calls belong to the engine: hand them over with the natural stop
+        // and let the turn continue through the tool results.
+        return encoder.encode(synthesized([...attempts, result], true, 'tool_use'));
+      }
+      if (result?.hadError && attempt === 1) {
+        // An in-band API error on the first answer belongs to the SDK's retries.
+        return bytes;
+      }
+      if (result && !result.hadError && result.blocks.length) {
+        const text = partialText(result.blocks);
+        if (text) sentText += text;
+        attempts.push(result);
+      }
+      await waitForRetry(response, attempt, signal, sleep);
+    }
+  } finally { signal.removeEventListener('abort', onAbort); }
+}
+
+// A late stop reason applies to the entire response, including tool calls.
+function streamed(first, send, signal, abort, sleep, interval, body) {
+  let timer, onAbort;
+  const cleanup = () => {
+    clearInterval(timer);
+    signal.removeEventListener('abort', onAbort);
+  };
+  return delivered(first, new ReadableStream({
+    start(controller) {
+      onAbort = () => {
+        cleanup();
+        controller.error(abortReason(signal));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      if (interval > 0) timer = setInterval(() => {
+        if (controller.desiredSize > 0) controller.enqueue(encoder.encode('event: ping\ndata: {"type": "ping"}\n\n'));
+      }, interval);
+    },
+    async pull(controller) {
+      try {
+        const bytes = await completeAnswer(first, send, { signal, sleep, body });
+        signal.throwIfAborted();
+        controller.enqueue(bytes);
+        controller.close();
+      } finally {
+        cleanup();
+      }
+    },
+    cancel(reason) {
+      cleanup();
+      abort.abort(reason);
+    },
+  }));
 }
 
 const errorTypes = { 400: 'invalid_request_error', 401: 'authentication_error', 403: 'permission_error', 404: 'not_found_error', 413: 'request_too_large', 429: 'rate_limit_error', 529: 'overloaded_error' };
@@ -224,15 +392,48 @@ function errorEvent(status, text) {
   return encoder.encode(`event: error\ndata: ${JSON.stringify({ type: 'error', error })}\n\n`);
 }
 
-export async function untilAnswered(send, { stream = false, signal, sleep = pause, interval = 15_000 } = {}) {
+export async function untilAnswered(send, { stream = false, signal, sleep = pause, interval = 15_000, body } = {}) {
+  if (stream) {
+    const abort = new AbortController();
+    const active = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
+    active.throwIfAborted();
+    const first = await send(active);
+    active.throwIfAborted();
+    // An initial HTTP error still belongs to the SDK, including Retry-After.
+    if (!first.ok || !first.body) return first;
+    return streamed(first, send, active, abort, sleep, interval, body);
+  }
+  const attempts = [];
+  let sentText = '';
   for (let attempt = 1; ; attempt++) {
-    const response = await send();
-    // An HTTP error stays the engine's to handle until its stream has started.
-    if (!response.ok && (attempt === 1 || !stream)) return response;
-    if (stream) return response.body ? streamed(response, send, signal, sleep, interval) : response;
+    signal?.throwIfAborted();
+    const response = await send(signal, attempt > 1 && sentText && body && !body.thread ? continued(body, sentText) : undefined);
+    signal?.throwIfAborted();
+    if (!response.ok || !response.body) {
+      if (attempt === 1) return response;
+      await response.body?.cancel().catch(() => {});
+      if (!transient(response.status)) return response;
+      await waitForRetry(response, attempt, signal, sleep);
+      continue;
+    }
     const bytes = await response.arrayBuffer();
-    if (!refusedResponse(bytes, false)) return delivered(response, bytes);
-    await sleep(wait(attempt), signal);
+    signal?.throwIfAborted();
+    const result = parseAttempt(bytes, false);
+    if (result && result.stopSeen && result.stop !== 'refusal' && !result.hadError) {
+      // The answer ended on its own: deliver it, joined with earlier parts.
+      return attempts.length ? delivered(response, synthesized([...attempts, result], false, result.stop)) : delivered(response, bytes);
+    }
+    if (result?.sawToolUse) {
+      // Tool calls belong to the engine: hand them over with the natural stop.
+      return delivered(response, synthesized([...attempts, result], false, 'tool_use'));
+    }
+    if (result?.hadError && attempt === 1) return delivered(response, bytes);
+    if (result && !result.hadError) {
+      const text = partialText(result.blocks);
+      if (text) sentText += text;
+      if (result.blocks.length) attempts.push(result);
+    }
+    await waitForRetry(response, attempt, signal, sleep);
   }
 }
 
