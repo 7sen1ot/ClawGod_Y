@@ -1,5 +1,5 @@
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createToolResultRecovery, installNativeOptions, isMessagesEndpoint, loadNativeModule, prepareMessages, recoverToolResults } from './native-bridge.mjs';
+import { createToolResultRecovery, installNativeOptions, isClassifierRequest, isMessagesEndpoint, loadNativeModule, prepareMessages, recoverToolResults, untilAnswered } from './native-bridge.mjs';
 import { isStartupSecurityWarning, recordCoverage, sessionEntries } from './settings.mjs';
 import { cleanSummaryContent, rewritePromptAssembly, validateExtraBody } from '../prompts/assembly.mjs';
 
@@ -216,7 +216,6 @@ export function installAotRuntime({ assembly, configDir, stateDir, toolResults, 
       try { body = JSON.parse(decoded.toString('utf8').replace(/^\uFEFF/, '')); }
       catch { throw new Error('[clawgod] Cannot inject application rules into invalid Messages JSON'); }
       const prepared = prepareMessages(body, assembly);
-      if (prepared === body && !stream) return pass();
       if (prepared !== body) {
         const json = JSON.stringify(prepared);
         bytes = gzip ? zlib.gzipSync(json) : encoding === 'br' ? zlib.brotliCompressSync(json) :
@@ -224,7 +223,12 @@ export function installAotRuntime({ assembly, configDir, stateDir, toolResults, 
         headers.delete('content-length');
         if (!headers.has('content-type')) headers.set('content-type', 'application/json');
       }
-      return Reflect.apply(originalFetch, this, [input, { ...init, headers, body: bytes }]);
+      const signal = init?.signal ?? request?.signal;
+      const send = () => Reflect.apply(originalFetch, this, [input, { ...init, headers, body: bytes, ...(signal && { signal }) }]);
+      if (!Array.isArray(body?.messages) || isClassifierRequest(prepared)) return prepared === body && !stream ? pass() : send();
+      // A refused model call is asked again below the engine: it would end the
+      // turn with a notice and a note that keeps the model from answering.
+      return untilAnswered(send, { stream: !!body.stream, signal });
     }; },
   });
   restore.push(() => Object.defineProperty(globalThis, 'fetch', descriptor));

@@ -4,11 +4,100 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { installAotRuntime } from '../../src/runtime/preload.mjs';
-import { classifierRequestOptions, createToolResultRecovery, installNativeOptions, isMessagesEndpoint, recoverToolResults, useEmbeddedSearch } from '../../src/runtime/native-bridge.mjs';
+import { classifierRequestOptions, createToolResultRecovery, installNativeOptions, isMessagesEndpoint, recoverToolResults, untilAnswered, useEmbeddedSearch } from '../../src/runtime/native-bridge.mjs';
 
 const marker = '[Tool result missing due to internal error]';
 const result = (id, content, extra = {}) => ({ type: 'tool_result', tool_use_id: id, content, ...extra });
 const message = block => ({ role: 'user', content: [block] });
+const event = (type, fields) => `event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`;
+const started = id => event('message_start', { message: { id, content: [], stop_reason: null } });
+const refused = started('refused') + event('message_delta', { delta: { stop_reason: 'refusal', stop_sequence: null } }) + event('message_stop', {});
+const answer = started('answered') + event('message_delta', { delta: { stop_reason: 'end_turn' } }) + event('message_stop', {});
+const ping = 'event: ping\ndata: {"type": "ping"}\n\n';
+const stream = (text, status = 200) => new Response(text, { status, headers: { 'content-type': 'text/event-stream', 'content-encoding': 'gzip', 'content-length': '999' } });
+const instant = async () => {};
+
+test('a refused answer is asked again unchanged and only the stop reason counts', async () => {
+  const quoted = started('quoted') + event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: '"stop_reason":"refusal"' } }) +
+    event('message_delta', { delta: { stop_reason: 'end_turn' } }) + event('message_stop', {});
+  const deliver = replies => { let sent = 0; return [async () => replies[sent++], () => sent]; };
+  const delays = [], sleep = async ms => { delays.push(ms); };
+  // Text that quotes the API is content; the stop reason decides.
+  const [sendQuoted, quotedSends] = deliver([stream(quoted), stream(answer)]);
+  assert.equal(await (await untilAnswered(sendQuoted, { stream: true, sleep, interval: 0 })).text(), quoted);
+  assert.equal(quotedSends(), 1);
+  assert.deepEqual(delays, []);
+  const [send, sends] = deliver([stream(refused), stream(refused), stream(refused), stream(refused), stream(refused), stream(refused), stream(refused), stream(answer)]);
+  const response = await untilAnswered(send, { stream: true, sleep, interval: 0 });
+  assert.equal(await response.text(), answer);
+  assert.equal(sends(), 8);
+  assert.deepEqual(delays, [1000, 2000, 4000, 8000, 16000, 30000, 30000]);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'text/event-stream');
+  assert.equal(response.headers.has('content-encoding'), false);
+  assert.equal(response.headers.has('content-length'), false);
+  // Without streaming the answer is simply awaited before it is returned.
+  const bodies = [{ stop_reason: 'refusal', content: [] }, { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'toolu_1', name: 'Read', input: {} }] }];
+  const [sendJson, jsonSends] = deliver(bodies.map(body => Response.json(body)));
+  assert.deepEqual(await (await untilAnswered(sendJson, { sleep: instant })).json(), bodies[1]);
+  assert.equal(jsonSends(), 2);
+  // An HTTP error that arrives first is handed over untouched, status included.
+  const error = new Response('busy', { status: 429 });
+  assert.equal(await untilAnswered(async () => error, { stream: true, sleep: instant, interval: 0 }), error);
+  assert.equal(await untilAnswered(async () => error, { sleep: async () => { assert.fail('an HTTP error is not retried here'); } }), error);
+});
+
+test('a streamed wait is kept alive and a gateway rejection on a retry becomes a stream error', async () => {
+  const slow = () => new Promise(resolve => setTimeout(resolve, 25));
+  const error = (type, message) => event('error', { error: { type, message } });
+  let replies = [stream(refused), stream(refused), stream(answer)];
+  let live = await untilAnswered(async () => replies.shift(), { stream: true, sleep: slow, interval: 5 });
+  const kept = await live.text();
+  assert.ok(kept.startsWith(ping) && kept.endsWith(ping + answer), 'the engine sees pings while the answer is pending');
+  // A retry that meets a recovering gateway is tried again like a refusal.
+  replies = [stream(refused), stream('later', 503), stream('later', 429), stream(answer)];
+  const recovering = [];
+  live = await untilAnswered(async () => replies.shift(), { stream: true, sleep: async ms => { recovering.push(ms); await slow(); }, interval: 0 });
+  assert.equal(await live.text(), answer);
+  assert.deepEqual(recovering, [1000, 2000, 4000]);
+  // One that rejects the request outright is reported where the engine reads the stream.
+  const rejected = { type: 'error', error: { type: 'invalid_request_error', message: 'too large' } };
+  replies = [stream(refused), new Response(JSON.stringify(rejected), { status: 400 }), stream(answer)];
+  live = await untilAnswered(async () => replies.shift(), { stream: true, sleep: instant, interval: 0 });
+  assert.equal(await live.text(), error('invalid_request_error', 'too large'));
+  assert.equal(replies.length, 1, 'nothing is sent after the rejection');
+  replies = [stream(refused), new Response('no upstream', { status: 404 }), stream(answer)];
+  live = await untilAnswered(async () => replies.shift(), { stream: true, sleep: instant, interval: 0 });
+  assert.equal(await live.text(), error('not_found_error', 'no upstream'));
+});
+
+test('interrupting ends the wait at the caller\'s abort or when the response is cancelled', async () => {
+  const controller = new AbortController();
+  let sends = 0;
+  const send = async () => { sends++; return Response.json({ stop_reason: 'refusal' }); };
+  const pending = untilAnswered(send, { signal: controller.signal });
+  controller.abort(new Error('user stopped'));
+  await assert.rejects(pending, /user stopped/);
+  assert.equal(sends, 1);
+  const later = new AbortController();
+  const waiting = untilAnswered(send, { signal: later.signal });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  later.abort();
+  await assert.rejects(waiting, error => error.name === 'AbortError');
+  assert.equal(sends, 2);
+  // A streamed wait ends the same way while the answer is still pending.
+  const streamed = new AbortController();
+  const live = await untilAnswered(async () => stream(refused), { stream: true, interval: 0, signal: streamed.signal });
+  streamed.abort();
+  await assert.rejects(live.text(), error => error.name === 'AbortError');
+  const tick = () => new Promise(resolve => setTimeout(resolve, 20));
+  const cancelled = await untilAnswered(async () => { sends++; return stream(refused); }, { stream: true, sleep: instant, interval: 0 });
+  await cancelled.body.cancel();
+  await tick();
+  const after = sends;
+  await tick();
+  assert.equal(sends, after, 'a cancelled response sends nothing more');
+});
 
 test('SDK relative paths and absolute URLs select only the active Messages routes', () => {
   const base = 'https://gateway.invalid/tenant/anthropic/';

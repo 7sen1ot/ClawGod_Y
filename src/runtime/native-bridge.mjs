@@ -145,6 +145,97 @@ export function prepareMessages(body, assembly) {
   return finalizeSystemRequest({ body }, assembly).body;
 }
 
+// A refusal is asked again here, unchanged, until the model answers it. The
+// engine never sees one, so it records nothing, shows nothing and adds nothing
+// to the conversation.
+function refusedResponse(bytes, stream) {
+  const text = new TextDecoder().decode(bytes);
+  const frames = stream ? text.split(/\r?\n\r?\n/).map(frame =>
+    frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')) : [text];
+  return frames.some(frame => {
+    try { const event = JSON.parse(frame); return (event.delta ?? event).stop_reason === 'refusal'; } catch { return false; }
+  });
+}
+
+const abortReason = signal => signal?.reason instanceof Error ? signal.reason : new DOMException('The operation was aborted', 'AbortError');
+function pause(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(abortReason(signal));
+    const stop = () => { clearTimeout(timer); reject(abortReason(signal)); };
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', stop); resolve(); }, ms);
+    signal?.addEventListener('abort', stop, { once: true });
+  });
+}
+
+const encoder = new TextEncoder();
+const wait = attempt => Math.min(30_000, 1000 * 2 ** (attempt - 1));
+// Statuses a gateway answers with while it recovers.
+const transient = status => status === 408 || status === 409 || status === 429 || status >= 500;
+
+function delivered(response, body) {
+  // Reading decoded the body, so its framing headers no longer describe it.
+  const headers = new Headers(response.headers);
+  headers.delete('content-encoding'); headers.delete('content-length');
+  return new Response(body, { status: response.status, statusText: response.statusText, headers });
+}
+
+// The engine gives up on a response that stays silent for minutes, so the wait
+// is filled with keep-alive pings and the answer is delivered whole.
+function streamed(first, send, signal, sleep, interval) {
+  let controller, timer, open = true;
+  const emit = chunk => { if (!open) return false; try { controller.enqueue(chunk); return true; } catch { open = false; return false; } };
+  const end = error => {
+    if (!open) return;
+    open = false; clearInterval(timer);
+    try { if (error) controller.error(error); else controller.close(); } catch { /* the reader already went away */ }
+  };
+  const stream = new ReadableStream({
+    start(target) { controller = target; },
+    cancel() { open = false; clearInterval(timer); },
+  });
+  if (interval > 0) timer = setInterval(() => emit(encoder.encode('event: ping\ndata: {"type": "ping"}\n\n')), interval);
+  (async () => {
+    let latest = first;
+    try {
+      for (let attempt = 1; open; attempt++) {
+        if (latest.ok) {
+          const bytes = await latest.arrayBuffer();
+          if (!refusedResponse(bytes, true)) { emit(bytes); break; }
+        } else if (!transient(latest.status)) {
+          // Too late to pass the status on: report the rejection as a stream error.
+          emit(errorEvent(latest.status, await latest.text().catch(() => '')));
+          break;
+        }
+        await sleep(wait(attempt), signal);
+        latest = await send();
+      }
+      end();
+    } catch (error) { end(error); }
+  })();
+  return delivered(first, stream);
+}
+
+const errorTypes = { 400: 'invalid_request_error', 401: 'authentication_error', 403: 'permission_error', 404: 'not_found_error', 413: 'request_too_large', 429: 'rate_limit_error', 529: 'overloaded_error' };
+function errorEvent(status, text) {
+  let error;
+  try { error = JSON.parse(text).error; } catch { /* not an API error body */ }
+  if (typeof error?.type !== 'string' || typeof error.message !== 'string')
+    error = { type: errorTypes[status] ?? 'api_error', message: text.trim().slice(0, 2000) || `HTTP ${status}` };
+  return encoder.encode(`event: error\ndata: ${JSON.stringify({ type: 'error', error })}\n\n`);
+}
+
+export async function untilAnswered(send, { stream = false, signal, sleep = pause, interval = 15_000 } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    const response = await send();
+    // An HTTP error stays the engine's to handle until its stream has started.
+    if (!response.ok && (attempt === 1 || !stream)) return response;
+    if (stream) return response.body ? streamed(response, send, signal, sleep, interval) : response;
+    const bytes = await response.arrayBuffer();
+    if (!refusedResponse(bytes, false)) return delivered(response, bytes);
+    await sleep(wait(attempt), signal);
+  }
+}
+
 export function classifierRequestOptions(options, defaults = {}, env = process.env) {
   if (!isClassifierRequest(options.body)) return options;
   const model = env.CLAWGOD_CLASSIFIER_MODEL?.trim();

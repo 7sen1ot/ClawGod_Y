@@ -258,6 +258,49 @@ test('AOT fetch getters reach cached clients, rewrite gzip and Request bodies, a
   }
 });
 
+test('a refused model call is answered again below the engine while other requests pass through', async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'fetch'), seen = [];
+  const sse = (type, fields) => `event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`;
+  const stream = reason => sse('message_start', { message: { id: 'msg_' + reason, content: [], stop_reason: null } }) +
+    sse('message_delta', { delta: { stop_reason: reason } }) + sse('message_stop', {});
+  const refused = stream('refusal'), answered = stream('end_turn');
+  const call = { model: 'fixture', stream: true, messages: [{ role: 'user', content: 'Task' }] };
+  const review = { model: 'classifier', stream: true, system: 'You are a security monitor for autonomous AI coding agents.', messages: call.messages };
+  let refusals = 0;
+  globalThis.fetch = async (_, init) => {
+    const body = JSON.parse(init.body);
+    seen.push(body);
+    // The first model call is refused once; the monitor's own review always is and must arrive as sent.
+    if (body.stream === undefined) return Response.json({ input_tokens: 27 });
+    return new Response(body.model === 'classifier' || refusals++ === 0 ? refused : answered, { headers: { 'content-type': 'text/event-stream' } });
+  };
+  const previous = process.env.ANTHROPIC_BASE_URL;
+  process.env.ANTHROPIC_BASE_URL = 'http://127.0.0.1';
+  const restore = installAotRuntime({ assembly: { customPrompt: 'Native rules.', requireCustomPrompt: true } });
+  const post = (path, body) => globalThis.fetch('http://127.0.0.1/v1/' + path, { method: 'POST', body: JSON.stringify(body), signal: new AbortController().signal });
+  try {
+    const reply = await post('messages', call);
+    assert.equal(await reply.text(), answered, 'the engine receives the answer, not the refusal before it');
+    assert.equal(reply.headers.get('content-type'), 'text/event-stream');
+    assert.equal(seen.length, 2);
+    assert.deepEqual(seen[0], seen[1], 'the refused request is sent again unchanged');
+    assert.ok(seen[1].system[0].text.includes('Native rules.'));
+    assert.deepEqual(seen[1].messages, call.messages);
+    assert.equal(await (await post('messages', call)).text(), answered);
+    assert.equal(seen.length, 3, 'an answered call is sent once');
+    assert.equal(await (await post('messages', review)).text(), refused);
+    assert.deepEqual(seen[3], review, 'the security monitor keeps its own verdict');
+    const count = { model: 'fixture', messages: call.messages };
+    const request = new Request('http://127.0.0.1/v1/messages/count_tokens', { method: 'POST', body: JSON.stringify(count), signal: new AbortController().signal });
+    assert.deepEqual(await (await globalThis.fetch(request)).json(), { input_tokens: 27 });
+    assert.equal(seen.length, 5);
+  } finally {
+    restore(); Object.defineProperty(globalThis, 'fetch', descriptor);
+    if (previous === undefined) delete process.env.ANTHROPIC_BASE_URL;
+    else process.env.ANTHROPIC_BASE_URL = previous;
+  }
+});
+
 test('fetch confines application rules to the active Messages API and supports gateway request bodies', async () => {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'fetch'), seen = [];
   const previous = process.env.ANTHROPIC_BASE_URL;
