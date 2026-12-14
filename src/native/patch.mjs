@@ -10,8 +10,9 @@ if (!input || !output || extra.length || resolve(input) === resolve(output)) {
   throw new Error('Usage: bun patch.mjs <original-AOT-executable> <output-executable> (distinct paths)');
 }
 const { binary, version, replacements, counts } = patchAotIdentities(readFileSync(input));
-const runtime = join(dirname(fileURLToPath(import.meta.url)), '../runtime/aot-runtime.mjs');
-const adjacent = dirname(resolve(output)) === dirname(runtime);
+const runtime = join(dirname(fileURLToPath(import.meta.url)), '../runtime/preload.mjs');
+// Only the flat release layout uses the preload name embedded in the executable.
+const adjacent = runtime === join(dirname(resolve(output)), 'aot-runtime.mjs');
 writeFileSync(output, enableAotPreload(binary, adjacent ? undefined : runtime), { mode: 0o755, flag: 'wx' });
 if (process.platform === 'darwin') {
   const result = spawnSync('/usr/bin/codesign', ['--force', '--sign', '-', '--preserve-metadata=entitlements', output], { stdio: 'inherit' });

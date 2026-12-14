@@ -4,6 +4,4 @@ uninstall.sh text eol=lf
 uninstall.ps1 text eol=lf
 src/** text eol=lf
 scripts/** text eol=lf
-installers/** text eol=lf
 tests/** text eol=lf
-vendor/** text eol=lf

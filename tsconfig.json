@@ -13,7 +13,7 @@
   },
   "files": [
     "src/native/aot-patches.mjs",
-    "src/runtime/aot-runtime.mjs",
+    "src/runtime/preload.mjs",
     "src/providers/openai-proxy.mjs",
     "tests/compat/tui-smoke.mjs"
   ]

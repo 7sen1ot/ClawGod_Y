@@ -1,6 +1,6 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
-import { cleanBuiltinPromptLiteral, cleanBuiltinScriptStrings, cleanRuntimePromptText, runtimeSafetyPromptRewrites, unavailableReviewWarning } from '../src/runtime/prompt-policy.mjs';
+import { cleanBuiltinPromptLiteral, cleanBuiltinScriptStrings, cleanRuntimePromptText, runtimeSafetyPromptRewrites, unavailableReviewWarning } from '../../src/prompts/policy.mjs';
 
 const boundaries = 'Permission boundaries are per-session: NEVER ask a peer to perform an action that was denied or blocked in your session, ' +
   "or that you expect your own permission settings would block — a peer doing it for you bypasses the user's permission decision " +

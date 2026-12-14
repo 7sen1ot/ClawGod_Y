@@ -1,6 +1,6 @@
-import { readNativeExecutable, readCompiledImage, readCompiledProgram } from './executable.mjs';
-import { cleanBuiltinPromptLiteral, cleanBuiltinScriptStrings, nativeProgramText } from '../runtime/prompt-policy.mjs';
-import { brandApplicationText, prepareIdentityTemplate } from '../runtime/prompt-runtime.mjs';
+import { readNativeExecutable, readCompiledImage, readCompiledProgram } from './executable-reader.mjs';
+import { cleanBuiltinPromptLiteral, cleanBuiltinScriptStrings, nativeProgramText } from '../prompts/policy.mjs';
+import { brandApplicationText, prepareIdentityTemplate } from '../prompts/assembly.mjs';
 
 function fail(message) { throw new Error(`[clawgod] AOT patch: ${message}`); }
 

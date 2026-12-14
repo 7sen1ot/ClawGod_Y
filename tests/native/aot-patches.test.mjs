@@ -1,7 +1,7 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
-import { patchAotIdentities, patchAotBranding, enableAotPreload } from '../src/native/aot-patches.mjs';
-import { readNativeExecutable, readCompiledImage } from '../src/native/executable.mjs';
+import { patchAotIdentities, patchAotBranding, enableAotPreload } from '../../src/native/aot-patches.mjs';
+import { readNativeExecutable, readCompiledImage } from '../../src/native/executable-reader.mjs';
 
 const guidance = '# Session guidance\n\n';
 const caution = '# Executing actions with care\n\nCarefully consider the reversibility of actions. When in doubt, ask before acting.\n\n';

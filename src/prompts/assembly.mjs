@@ -1,5 +1,5 @@
 
-import { cleanRuntimePromptText } from './prompt-policy.mjs';
+import { cleanRuntimePromptText } from './policy.mjs';
 
 const CUSTOM_PROMPT_MARK = 'clawgod:custom-prompt';
 const IDENTITY_POLICY_VERSION = 12;

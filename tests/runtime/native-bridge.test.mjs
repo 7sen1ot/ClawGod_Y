@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { installAotRuntime } from '../src/runtime/aot-runtime.mjs';
-import { classifierRequestOptions, createToolResultRecovery, installNativeOptions, isMessagesEndpoint, recoverToolResults, useEmbeddedSearch } from '../src/runtime/native-options.mjs';
+import { installAotRuntime } from '../../src/runtime/preload.mjs';
+import { classifierRequestOptions, createToolResultRecovery, installNativeOptions, isMessagesEndpoint, recoverToolResults, useEmbeddedSearch } from '../../src/runtime/native-bridge.mjs';
 
 const marker = '[Tool result missing due to internal error]';
 const result = (id, content, extra = {}) => ({ type: 'tool_result', tool_use_id: id, content, ...extra });

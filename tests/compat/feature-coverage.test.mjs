@@ -1,6 +1,6 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
-import { featureCoverage, formatCoverage } from './compat/feature-coverage.mjs';
+import { featureCoverage, formatCoverage } from './feature-coverage.mjs';
 
 const patch = { version: '2.1.346', replacements: 5, identity: 1, branding: 3, cleanup: 2, skipped: { cleanup: 1 } };
 const statuses = rows => Object.fromEntries(rows.map(row => [row.id, row.status]));

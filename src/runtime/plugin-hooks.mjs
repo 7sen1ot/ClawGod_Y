@@ -1,5 +1,5 @@
 import assembly from './assembly.mjs';
-import { prepareIdentityTemplate } from './prompt-runtime.mjs';
+import { prepareIdentityTemplate } from '../prompts/assembly.mjs';
 import { isStartupSecurityWarning } from './settings.mjs';
 
 // Native prompt events can be owned by a managed plugin. The CLI provides

@@ -6,14 +6,14 @@ import { join, resolve } from 'node:path';
 import { prepareInstallers, verifyAssets, assets } from '../scripts/release-assets.mjs';
 
 test('release-assets.test', async () => {
-const repository = resolve(import.meta.dirname, '..');
+const bootstrap = resolve(import.meta.dirname, '../src/installer/bootstrap');
 
 const root = mkdtempSync(join(tmpdir(), 'clawgod-ci-gates-'));
 try {
   const release = join(root, 'release');
   mkdirSync(join(release, 'dist'), { recursive: true });
-  const originals = Object.fromEntries(['install.sh', 'install.ps1'].map(name => [name, readFileSync(join(repository, 'installers', name), 'utf8')]));
-  const uninstallers = Object.fromEntries(['uninstall.sh', 'uninstall.ps1'].map(name => [name, readFileSync(join(repository, 'installers', name), 'utf8')]));
+  const originals = Object.fromEntries(['install.sh', 'install.ps1'].map(name => [name, readFileSync(join(bootstrap, name), 'utf8')]));
+  const uninstallers = Object.fromEntries(['uninstall.sh', 'uninstall.ps1'].map(name => [name, readFileSync(join(bootstrap, name), 'utf8')]));
   const reset = () => { for (const [name, text] of Object.entries({ ...originals, ...uninstallers })) writeFileSync(join(release, name), text); };
   reset();
   for (const name of assets) writeFileSync(join(release, 'dist', name), 'fixture binary');

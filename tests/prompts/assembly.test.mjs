@@ -1,7 +1,7 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { rewritePromptAssembly, filterDefaultPromptSections, refreshPromptSnapshot, finalizeSystemRequest,
-  cleanApplicationContext, cleanPromptIdentity, cleanSummaryContent, cleanSummaryMessages, prepareIdentityTemplate, validateExtraBody, brandApplicationText } from '../src/runtime/prompt-runtime.mjs';
+  cleanApplicationContext, cleanPromptIdentity, cleanSummaryContent, cleanSummaryMessages, prepareIdentityTemplate, validateExtraBody, brandApplicationText } from '../../src/prompts/assembly.mjs';
 
 test('opaque rules inside code do not reset Markdown parsing or expand replacement tokens', () => {
   const customPrompt = 'Rule: $& Claude Code';
@@ -146,7 +146,7 @@ test('native model notices and default attribution are cleaned in both Messages 
   assert.equal(finalizeSystemRequest(result, options), result);
 });
 
-test('prompt-assembly.test', async () => {
+test('assembly.test', async () => {
 
 
 const MARK = '<!-- clawgod:custom-prompt -->';
@@ -502,6 +502,6 @@ const opts = prompt => ({ customPrompt: prompt, stripMemory: true });
   assert.equal(brandApplicationText(code), code, 'executable literals are compatibility values');
 }
 
-console.log('[prompt-assembly.test] source sections, application identity, context preservation, required rules and idempotence ok');
+console.log('[assembly.test] source sections, application identity, context preservation, required rules and idempotence ok');
 
 });

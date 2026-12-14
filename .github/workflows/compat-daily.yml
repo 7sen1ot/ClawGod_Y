@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.bun-version', 'package.json', 'tsconfig.json', 'biome.json', 'src/**', 'scripts/**', 'installers/**', 'tests/**', 'vendor/**', '.github/**']
+    paths: ['.bun-version', 'package.json', 'tsconfig.json', 'biome.json', 'src/**', 'scripts/**', 'tests/**', '.github/**']
   pull_request:
-    paths: ['.bun-version', 'package.json', 'tsconfig.json', 'biome.json', 'src/**', 'scripts/**', 'installers/**', 'tests/**', 'vendor/**', '.github/**']
+    paths: ['.bun-version', 'package.json', 'tsconfig.json', 'biome.json', 'src/**', 'scripts/**', 'tests/**', '.github/**']
 
 permissions:
   contents: read

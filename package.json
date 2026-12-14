@@ -9,9 +9,9 @@
     "build": "bun scripts/build.mjs",
     "build:check": "bun scripts/build.mjs --check",
     "test": "bun test --timeout 120000 ./tests",
-    "test:unit": "bun test --timeout 120000 tests/aot-patches.test.mjs tests/aot-runtime.test.mjs tests/npm-fetch.test.mjs tests/openai-proxy.test.mjs tests/openai-proxy.integration.test.mjs tests/prompt-assembly.test.mjs",
-    "test:installer": "bun test --timeout 120000 tests/npm-fetch.test.mjs tests/aot-patches.test.mjs tests/aot-runtime.test.mjs",
-    "test:proxy": "bun test --timeout 120000 tests/openai-proxy.test.mjs tests/openai-proxy.integration.test.mjs",
+    "test:unit": "bun test --timeout 120000 tests/native/aot-patches.test.mjs tests/runtime/preload.test.mjs tests/installer/packages.test.mjs tests/providers/openai-proxy.test.mjs tests/providers/openai-proxy.integration.test.mjs tests/prompts/assembly.test.mjs",
+    "test:installer": "bun test --timeout 120000 tests/installer/packages.test.mjs tests/native/aot-patches.test.mjs tests/runtime/preload.test.mjs",
+    "test:proxy": "bun test --timeout 120000 tests/providers/openai-proxy.test.mjs tests/providers/openai-proxy.integration.test.mjs",
     "check": "tsc --noEmit && biome lint src tests/compat scripts"
   },
   "type": "module",

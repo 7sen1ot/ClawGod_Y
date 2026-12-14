@@ -10,29 +10,34 @@ All paths below are relative to the repository root.
 
 | Directory | Responsibility |
 | --- | --- |
-| `src/runtime/` | CLI bootstrap, native preload and plugin hooks, prompt assembly, runtime settings and bundled prompt/version metadata |
+| `src/runtime/` | CLI startup, native preload, SDK and tool integration, plugin hooks, settings, `system-prompt.md` and version metadata |
+| `src/prompts/` | Prompt assembly, identity normalization and text rules shared by the runtime and native patcher |
 | `src/providers/` | Provider configuration, interactive provider import and the Anthropic Messages to OpenAI Chat Completions proxy |
 | `src/native/` | ELF, Mach-O and PE readers, Bun AOT image patches, preload injection and macOS signing |
 | `src/installer/` | Release and upstream version checks, package caching, staged installation, startup verification, rollback and uninstall |
-| `installers/` | Shell and PowerShell install/uninstall entry scripts used to produce release assets |
+| `src/installer/bootstrap/` | Shell and PowerShell sources for the install and uninstall release scripts |
 | `scripts/` | Build staging, repository-to-release source mapping and release asset preparation/verification |
 | `tests/` | Automated suites, isolated fixtures and platform compatibility checks |
-| `vendor/` | Unmodified Acorn parser and its license; used by the test sandbox, excluded from runtime payloads |
-| `.github/` | GitHub workflows and issue templates |
+| `tests/vendor/` | Unmodified Acorn parser and license for the test sandbox only |
+| `.github/` | Cross-platform checks, release publication and issue templates |
 
-`src/providers/config.mjs` reads and validates provider settings;
-`import-provider.mjs` implements `clawgod import`. The CLI selects the native
+`src/installer/install.mjs` coordinates installation and updates. It uses
+`packages.mjs` to download and extract the upstream package, `manifest.mjs`
+to identify managed files and `startup-check.mjs` to verify the staged runtime.
+
+`src/native/executable-reader.mjs` reads executable sections and Bun compiled
+images. `aot-patches.mjs` patches native strings and injects the preload.
+`patch.mjs` writes the executable and signs it on macOS.
+
+`src/runtime/preload.mjs` installs built-in hooks before loading `cli.mjs`,
+redirects session storage and prepares the native plugin. `settings.mjs` defines
+runtime defaults. `native-bridge.mjs` connects to the SDK and tool registry.
+`plugin-hooks.mjs` registers model and UI callbacks. `src/prompts/assembly.mjs`
+assembles requests using the text rules in `src/prompts/policy.mjs`.
+
+`src/providers/config.mjs` reads and validates provider settings.
+`src/providers/import.mjs` implements `clawgod import`. The CLI selects the native
 Anthropic transport or starts `openai-proxy.mjs` for OpenAI Chat Completions.
-
-`src/native/executable.mjs` reads executable sections and Bun compiled images.
-`aot-patches.mjs` patches native identity strings and injects the preload;
-`patch-native.mjs` writes the executable and signs it on macOS.
-
-`src/runtime/aot-runtime.mjs` installs builtin hooks before loading `cli.mjs`,
-redirects session storage and prepares the native plugin. `aot-hooks.mjs` and
-`prompt-runtime.mjs` apply prompt rules and normalize application identity.
-`settings.mjs` owns runtime environment defaults and settings overrides;
-`src/installer/runtime-files.mjs` owns payload and lifecycle cleanup lists.
 
 ## Build and installation
 
@@ -50,11 +55,12 @@ minimum supported Bun version comes from `package.json`. By default, the install
 resolves the `latest` tag of the platform-specific Claude Code package on npm,
 as configured in `src/runtime/runtime-version.json`.
 
-`scripts/runtime-sources.mjs` maps the organized source tree to the existing
-flat runtime payload. During staging it rewrites mapped relative file literals
-to their installed filenames. Public entrypoints such as `cli.mjs`,
-`install-runtime.mjs` and `patch.mjs`, as well as release asset names, stay stable.
-There are no forwarding modules at the old repository paths.
+`scripts/runtime-sources.mjs` maps source paths to filenames in the flat runtime
+archive. During staging it rewrites mapped relative references. For example,
+`src/installer/install.mjs` ships as `install-runtime.mjs` and
+`src/runtime/preload.mjs` ships as `aot-runtime.mjs`. The temporary plugin uses
+the installed module names. Its generated `assembly.mjs` holds configuration,
+while `src/prompts/assembly.mjs` ships as `prompt-runtime.mjs`.
 
 The platform scripts verify the ClawGod_Y release archive against `SHA256SUMS`
 before running `install-runtime.mjs`. Installation, updates and uninstallation
@@ -80,12 +86,18 @@ archive while preserving user configuration and session data in `~/.clawgod/`.
 
 ## Existing verification entrypoints
 
-`bun run check` runs the configured type and lint checks. `bun run test` runs all
-suites under `tests/`; `test:unit`, `test:installer` and `test:proxy` retain their
-existing suite selections. `tests/fixtures/` contains the native capture fixture
-and the parser-backed sandbox. Native capture uses the same staged source reader
-as the build. `tests/compat/` contains provider preservation and terminal checks
-used by CI. GitHub workflows cover the supported operating systems and release
-asset publication.
+`bun run check` runs the configured type and lint checks. `bun run test` runs
+all suites under `tests/`. The `runtime/`, `prompts/`, `native/`, `providers/`
+and `installer/` suites mirror `src/`. The `test:unit`, `test:installer` and
+`test:proxy` scripts retain their existing selections. `tests/fixtures/` holds
+the parser-backed sandbox.
+
+`tests/compat/` contains provider preservation, terminal and coverage checks.
+To compare native requests with a temporary patched copy, supply an original
+executable to the capture script. It uses the same staging logic as the build.
+
+```sh
+bun tests/compat/native-capture.mjs /path/to/claude
+```
 
 PowerShell installer sources remain BOM-free ASCII for Windows PowerShell 5.1.

@@ -4,8 +4,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { downloadTarball, fetchPackage, get, resolvePackage } from './npm-fetch.mjs';
-import { payloads, obsoleteFiles, generatedFiles, runtimeDirectories } from './runtime-files.mjs';
+import { downloadTarball, fetchPackage, get, resolvePackage } from './packages.mjs';
+import { payloads, obsoleteFiles, generatedFiles, runtimeDirectories } from './manifest.mjs';
 
 const sourceDir = dirname(fileURLToPath(import.meta.url));
 const installDir = join(homedir(), '.clawgod');

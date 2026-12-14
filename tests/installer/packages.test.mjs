@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { gzipSync } from 'node:zlib';
 
-test('npm-fetch.test', async () => {
+test('packages.test', async () => {
 
 const root = mkdtempSync(join(tmpdir(), 'clawgod npm fetch-'));
 const header = (name, size) => {
@@ -51,7 +51,7 @@ globalThis.fetch = (input, init = {}) => {
   return realFetch(url, { ...init, redirect: 'manual' });
 };`);
   const run = out => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--require', preload, fileURLToPath(new URL('../src/installer/npm-fetch.mjs', import.meta.url)), '@anthropic-ai/claude-code-win32-x64@2.1.316', out], { timeout: 10000 });
+    const child = spawn(process.execPath, ['--require', preload, fileURLToPath(new URL('../../src/installer/packages.mjs', import.meta.url)), '@anthropic-ai/claude-code-win32-x64@2.1.316', out], { timeout: 10000 });
     let output = '';
     child.stdout.on('data', data => { output += data; }); child.stderr.on('data', data => { output += data; });
     child.on('error', reject); child.on('close', code => resolve({ code, output }));
@@ -74,6 +74,6 @@ globalThis.fetch = (input, init = {}) => {
   await new Promise(resolve => server.close(resolve));
   rmSync(root, { recursive: true, force: true });
 }
-console.log('[npm-fetch.test] loopback download, redirects and corrupt/truncated archives passed');
+console.log('[packages.test] loopback download, redirects and corrupt/truncated archives passed');
 
 });

@@ -1,7 +1,7 @@
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createToolResultRecovery, installNativeOptions, isMessagesEndpoint, loadNativeModule, prepareMessages, recoverToolResults } from './native-options.mjs';
+import { createToolResultRecovery, installNativeOptions, isMessagesEndpoint, loadNativeModule, prepareMessages, recoverToolResults } from './native-bridge.mjs';
 import { isStartupSecurityWarning, recordCoverage, sessionEntries } from './settings.mjs';
-import { cleanSummaryContent, rewritePromptAssembly, validateExtraBody } from './prompt-runtime.mjs';
+import { cleanSummaryContent, rewritePromptAssembly, validateExtraBody } from '../prompts/assembly.mjs';
 
 const gatewayPrefix = url => url.origin + url.pathname.replace(/\/+$/, '') + '/';
 function outsideGateway(url, base) {
@@ -239,8 +239,14 @@ export function prepareAotPlugin(assembly, stateDir) {
   process.once('exit', cleanup);
   fs.mkdirSync(path.join(root, '.claude-plugin'), { recursive: true }); fs.mkdirSync(hooks, { recursive: true });
   fs.writeFileSync(path.join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'clawgod-native', version: '1.0.0' }));
-  fs.writeFileSync(path.join(hooks, 'hooks.json'), JSON.stringify({ modules: ['./aot-hooks.mjs'] }));
-  for (const name of ['aot-hooks.mjs', 'prompt-runtime.mjs', 'prompt-policy.mjs', 'settings.mjs']) fs.copyFileSync(new URL(name, import.meta.url), path.join(hooks, name));
+  const entry = './plugin-hooks.mjs';
+  fs.writeFileSync(path.join(hooks, 'hooks.json'), JSON.stringify({ modules: [entry] }));
+  // Mirror relative imports in the plugin. Staging flattens these paths for installation.
+  for (const name of [entry, '../prompts/assembly.mjs', '../prompts/policy.mjs', './settings.mjs']) {
+    const target = path.join(hooks, name);
+    if (path.dirname(target) !== hooks) fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(new URL(name, import.meta.url), target);
+  }
   const pluginAssembly = recordCoverage ? { ...assembly, ciCoverage: true } : assembly;
   fs.writeFileSync(path.join(hooks, 'assembly.mjs'), 'export default ' + JSON.stringify(pluginAssembly) + ';\n', { mode: 0o600 });
   const prompt = path.join(root, 'application.md');
@@ -291,7 +297,7 @@ export function prepareAotPlugin(assembly, stateDir) {
     ...(append === undefined ? ['--append-system-prompt-file', prompt] : []), '--system-prompt-snapshot', 'off',
     ...(settings === undefined ? ['--settings', preflight] : []));
   process.env.CLAUDE_CODE_SUBAGENT_PROMPT_SNAPSHOT = '0';
-  return { cleanup, prompt, module: pathToFileURL(path.join(hooks, 'aot-hooks.mjs')).href };
+  return { cleanup, prompt, module: pathToFileURL(path.join(hooks, entry)).href };
 }
 
 async function startNativeRuntime() {

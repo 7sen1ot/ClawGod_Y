@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { brandApplicationText, finalizeSystemRequest } from './prompt-runtime.mjs';
+import { brandApplicationText, finalizeSystemRequest } from '../prompts/assembly.mjs';
 import { recordCoverage } from './settings.mjs';
 
 const missingResults = new Set([

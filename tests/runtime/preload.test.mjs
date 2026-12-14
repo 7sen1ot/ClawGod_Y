@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { brotliCompressSync, brotliDecompressSync, deflateSync, gunzipSync, gzipSync, inflateSync } from 'node:zlib';
 import { promisify } from 'node:util';
-import { installAotRuntime, prepareAotPlugin } from '../src/runtime/aot-runtime.mjs';
-import { prepareMessages } from '../src/runtime/native-options.mjs';
-import { prepareIdentityTemplate, rewritePromptAssembly } from '../src/runtime/prompt-runtime.mjs';
-import { isStartupSecurityWarning, unrecognizedModelWindow } from '../src/runtime/settings.mjs';
+import { installAotRuntime, prepareAotPlugin } from '../../src/runtime/preload.mjs';
+import { prepareMessages } from '../../src/runtime/native-bridge.mjs';
+import { prepareIdentityTemplate, rewritePromptAssembly } from '../../src/prompts/assembly.mjs';
+import { isStartupSecurityWarning, unrecognizedModelWindow } from '../../src/runtime/settings.mjs';
 
 test('AOT brands the default process title and preserves custom titles and resets', () => {
   const original = Object.getOwnPropertyDescriptor(process, 'title');
@@ -73,7 +73,11 @@ test('native append file precedes cache composition and plugin leaves native per
     assert.equal(process.argv[process.argv.indexOf('--settings') + 1], '{"skipWebFetchPreflight":true}');
     assert.equal(process.env.CLAUDE_CODE_SUBAGENT_PROMPT_SNAPSHOT, '0');
     const hooks = new Map();
-    const { register } = await import(pathToFileURL(join(root, 'native-plugins', String(process.pid), 'hooks', 'aot-hooks.mjs')).href);
+    const hooksDir = join(root, 'native-plugins', String(process.pid), 'hooks');
+    const { modules } = JSON.parse(readFileSync(join(hooksDir, 'hooks.json'), 'utf8'));
+    assert.deepEqual(modules, ['./plugin-hooks.mjs']);
+    assert.equal(plugin.module, pathToFileURL(join(hooksDir, modules[0])).href);
+    const { register } = await import(plugin.module);
     register((name, matcher, handler) => hooks.set(name, handler ?? matcher));
     assert.ok(!hooks.has('tool.describe'), 'do not compete with the native policy plugin for tool descriptions');
     // Tool policy is installed on the tool objects; the plugin registers no hook.

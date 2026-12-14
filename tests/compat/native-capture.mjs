@@ -7,7 +7,7 @@ import { enableAotPreload, patchAotIdentities } from '../../src/native/aot-patch
 import { readRuntimeSource } from '../../scripts/runtime-sources.mjs';
 
 const original = process.argv[2];
-if (!original) throw new Error('Usage: bun tests/fixtures/aot-native.mjs <original-native-executable>');
+if (!original) throw new Error('Usage: bun tests/compat/native-capture.mjs <original-native-executable>');
 const root = mkdtempSync(join(tmpdir(), 'clawgod native 中文-')), runtime = join(root, 'runtime space');
 const userText = 'USER_DATA_UNCHANGED: Claude Code. 保留用户原文。';
 const prompt = ('Native application rules. 原生提示词。\n' + 'Long prompt support. '.repeat(400)).trim();
@@ -124,7 +124,7 @@ async function capture(binary, name, expectedPrompt, bare, extra = [], userInput
       assert.ok(summaries.some(record => JSON.stringify(record).includes('NATIVE_RUNTIME_RESPONSE_OK')));
       assert.ok(summaries.every(record => !JSON.stringify(record).includes('You are Claude')), 'only generated summary identities should be normalized\n' + stderr);
     }
-    console.log(`[aot-native] ${name}: ${bodies.length} real native requests; prompt and transcript paths verified`);
+    console.log(`[native-capture] ${name}: ${bodies.length} real native requests; prompt and transcript paths verified`);
     return /AUTO_(?:INSTRUCTION|AGENTS)_SHOULD_NOT_LOAD/.test(JSON.stringify(bodies));
   } finally {
     clearTimeout(timer); if (job) kernel.CloseHandle(job); server.stop(true);

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'bun:test';
-import * as proxyModule from '../src/providers/openai-proxy.mjs';
+import * as proxyModule from '../../src/providers/openai-proxy.mjs';
 
-import { prepareMessages } from '../src/runtime/native-options.mjs';
+import { prepareMessages } from '../../src/runtime/native-bridge.mjs';
 
 const { startProxy } = proxyModule;
 

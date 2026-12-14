@@ -4,20 +4,20 @@ import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { runtimeEnv, unrecognizedModelWindow } from './settings.mjs';
-import { prepareMessages } from './native-options.mjs';
+import { prepareMessages } from './native-bridge.mjs';
 import { defaultProviderConfig as defaultConfig, resolveProviderConfig, readJsonConfig, detectGrokKey } from '../providers/config.mjs';
 
 const runtimeDir = process.env.CLAWGOD_RUNTIME_DIR || dirname(fileURLToPath(import.meta.url));
 process.env.CLAWGOD_RUNTIME_DIR = runtimeDir;
 const clawgodDir = join(homedir(), '.clawgod');
 if (process.argv[2] === 'import') {
-  try { await (await import('../providers/import-provider.mjs')).runImport(process.argv.slice(3)); }
+  try { await (await import('../providers/import.mjs')).runImport(process.argv.slice(3)); }
   catch (error) { console.error('[clawgod] ' + error.message); process.exit(1); }
   process.exit(0);
 }
 if (['update', 'upgrade'].includes(process.argv[2]) || (process.argv.length === 3 && process.argv[2] === '--uninstall')) {
   try {
-    const installer = await import('../installer/install-runtime.mjs');
+    const installer = await import('../installer/install.mjs');
     if (process.argv[2] === '--uninstall') await installer.uninstallRuntime();
     else {
       if (process.argv.length > 4) throw new Error('Usage: clawgod update [latest|stable|version]');

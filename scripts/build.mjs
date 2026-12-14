@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { payloads } from '../src/installer/runtime-files.mjs';
+import { payloads } from '../src/installer/manifest.mjs';
 import { renderInstallers, verifyAssets } from './release-assets.mjs';
 import { readRuntimeSource, runtimeSources } from './runtime-sources.mjs';
 
@@ -15,14 +15,15 @@ const check = args[0] === '--check';
 const options = check ? args.slice(1) : args;
 const tag = options[0] === '--release' ? options[1] : undefined;
 if (options.length && !(tag && options.length === 2)) throw new Error('Usage: bun scripts/build.mjs [--check] [--release vX.Y.Z]');
-const installers = tag ? new Map(renderInstallers(join(root, 'installers'), tag)) : null;
+const bootstrap = join(root, 'src/installer/bootstrap');
+const installers = tag ? new Map(renderInstallers(bootstrap, tag)) : null;
 const project = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const pinnedBun = readFileSync(join(root, '.bun-version'), 'utf8').trim();
 if (project.packageManager !== `bun@${pinnedBun}`) throw new Error('packageManager must match the development Bun version in .bun-version');
 if (!/^>=\d+\.\d+\.\d+$/.test(project.engines?.bun)) throw new Error('engines.bun must declare the minimum supported Bun version as >=X.Y.Z');
 
 for (const name of ['install.sh', 'install.ps1', 'uninstall.sh', 'uninstall.ps1']) {
-  const content = installers?.get(name) ?? readFileSync(join(root, 'installers', name), 'utf8');
+  const content = installers?.get(name) ?? readFileSync(join(bootstrap, name), 'utf8');
   if (check) {
     if (existsSync(join(root, name)) && readFileSync(join(root, name), 'utf8') !== content) throw new Error(`Out of date: ${name}`);
   } else {
